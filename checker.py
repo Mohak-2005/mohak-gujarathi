@@ -1155,15 +1155,131 @@ def write_flags(flags: List[Event], output_path: str = "flags.csv") -> None:
 
 
 # ==============================================================================
+# DIAGNOSIS
+# ==============================================================================
+
+def _diag_robust_sigma(s: pd.Series) -> float:
+    """Compute robust standard deviation estimate from MAD without hardcoded thresholds."""
+    s_clean = s.dropna()
+    if len(s_clean) < 10:
+        return 1e-6
+    med = float(s_clean.median())
+    dev = (s_clean - med).abs()
+    mad = float(dev.median())
+    if mad == 0.0:
+        nz = dev[dev > 0]
+        mad = float(nz.median()) if not nz.empty else float(s_clean.std())
+    return max(1.4826 * mad, 1e-6)
+
+
+def _decluster_top_k(z_series: pd.Series, k: int = 10, min_gap_hours: int = 24) -> List[pd.Timestamp]:
+    """Return top k peak timestamps separated by at least min_gap_hours."""
+    ordered = z_series.dropna().abs().sort_values(ascending=False)
+    selected: List[pd.Timestamp] = []
+    min_gap = pd.Timedelta(hours=min_gap_hours)
+    for ts, _ in ordered.items():
+        if all(abs(ts - prev) >= min_gap for prev in selected):
+            selected.append(ts)
+            if len(selected) >= k:
+                break
+    return selected
+
+
+def diagnose_pack(pack: DataPack) -> None:
+    """Print top 10 candidate events before peer test for every channel, station, and detector."""
+    stations = sorted(list(pack.stations.index))
+    channels = ["temp_c", "rh_pct", "pressure_hpa", "wind_kmh", "rain_mm", "ghi_wm2"]
+
+    print(f"{'station':<8} {'channel':<13} {'detector':<14} {'start_utc':<17} {'size_units':>11} {'robust_z':>9} {'peers_+-6h':>11}")
+    print("-" * 89)
+
+    for ch in channels:
+        s_dict = {}
+        for st in stations:
+            df = pack.data.get(st)
+            if df is None or df.empty or ch not in df.columns:
+                continue
+            ser = df.drop_duplicates("ts").set_index("ts")[ch].astype(float).sort_index()
+            ser = ser.resample("10min").mean()
+            s_dict[st] = ser
+        if not s_dict:
+            continue
+        df_ch = pd.DataFrame(s_dict)
+
+        # Compute raw signals for all stations on this channel
+        # (a) fast 3h change
+        if ch == "rain_mm":
+            sig_a = df_ch.rolling("3h", min_periods=6).sum()
+        else:
+            sig_a = df_ch - df_ch.shift(18)
+
+        # (b) 24h mean change (post 24h mean minus pre 24h mean)
+        pre_24 = df_ch.rolling("24h", min_periods=120).mean()
+        post_24 = df_ch[::-1].rolling("24h", min_periods=120).mean()[::-1]
+        sig_b = post_24 - pre_24
+
+        # (c) 24h mean excursion from station median
+        m24 = pre_24
+        med_c = m24.median()
+        sig_c = m24 - med_c
+
+        detectors = [
+            ("fast_3h", sig_a, pd.Timedelta(hours=3)),
+            ("shift_24h", sig_b, pd.Timedelta(0)),
+            ("excursion_24h", sig_c, pd.Timedelta(0)),
+        ]
+
+        for det_name, sig_df, start_offset in detectors:
+            # Compute station-level robust z series
+            z_df = pd.DataFrame(index=sig_df.index, columns=sig_df.columns, dtype=float)
+            for st in sig_df.columns:
+                s = sig_df[st]
+                med = float(s.dropna().median()) if not s.dropna().empty else 0.0
+                scale = _diag_robust_sigma(s)
+                z_df[st] = (s - med) / scale
+
+            for st in stations:
+                if st not in sig_df.columns:
+                    continue
+                peaks = _decluster_top_k(z_df[st], k=10, min_gap_hours=24)
+                other_stations = [p for p in stations if p != st and p in z_df.columns]
+                n_peers = len(other_stations)
+
+                for ts in peaks:
+                    unit_val = float(sig_df.loc[ts, st])
+                    z_val = float(z_df.loc[ts, st])
+                    sign = 1.0 if z_val >= 0 else -1.0
+                    w_start = ts - pd.Timedelta(hours=6)
+                    w_end = ts + pd.Timedelta(hours=6)
+
+                    k_match = 0
+                    for p in other_stations:
+                        pw = z_df.loc[w_start:w_end, p].dropna()
+                        if pw.empty:
+                            continue
+                        p_ext = float(pw.max() if sign > 0 else pw.min())
+                        if sign * p_ext >= 1.5:
+                            k_match += 1
+
+                    start_str = (ts - start_offset).strftime("%Y-%m-%d %H:%M")
+                    print(
+                        f"{st:<8} {ch:<13} {det_name:<14} {start_str:<17} "
+                        f"{unit_val:>+11.2f} {z_val:>+9.2f} {f'{k_match} of {n_peers}':>11}"
+                    )
+
+
+# ==============================================================================
 # MAIN
 # ==============================================================================
 
 def main() -> None:
     if len(sys.argv) < 2:
-        print("Usage: python checker.py <pack_folder>", file=sys.stderr)
+        print("Usage: python checker.py <pack_folder> [--diagnose]", file=sys.stderr)
         sys.exit(1)
 
     pack_dir = sys.argv[1]
+    diagnose_mode = "--diagnose" in sys.argv[2:]
+
     try:
         pack = load_pack(pack_dir)
     except FileNotFoundError as exc:
@@ -1172,6 +1288,10 @@ def main() -> None:
     except Exception as exc:
         print(f"Error loading pack '{pack_dir}': {exc}", file=sys.stderr)
         sys.exit(1)
+
+    if diagnose_mode:
+        diagnose_pack(pack)
+        return
 
     raw_events: List[Event] = []
     raw_events.extend(check_timestamps(pack))
