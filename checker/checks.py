@@ -218,14 +218,17 @@ def check_impossible_and_spikes(pack: DataPack) -> List[Event]:
                     intervals.append((curr_start, curr_end))
 
                     for s_idx, e_idx in intervals:
-                        cnt = e_idx - s_idx + 1
-                        v_min = float(np.nanmin(vals[s_idx:e_idx + 1]))
-                        v_max = float(np.nanmax(vals[s_idx:e_idx + 1]))
+                        sub_slice = vals[s_idx:e_idx + 1]
+                        viol_mask = (sub_slice < low) | (sub_slice > high)
+                        cnt = int(np.sum(viol_mask))
+                        v_min = float(np.nanmin(sub_slice[viol_mask]))
+                        v_max = float(np.nanmax(sub_slice[viol_mask]))
                         start_ts = df.iloc[s_idx]["timestamp_utc"]
                         end_ts = df.iloc[e_idx]["timestamp_utc"]
                         for i in range(s_idx, e_idx + 1):
                             flagged_indices.add(i)
 
+                        noun = "reading" if cnt == 1 else "readings"
                         events.append(Event(
                             station_id=st_id,
                             channel=col,
@@ -233,7 +236,7 @@ def check_impossible_and_spikes(pack: DataPack) -> List[Event]:
                             end_utc=str(end_ts),
                             issue="physical limit exceeded",
                             action="exclude",
-                            note=f"{cnt} readings outside physical limits [{low:.0f}, {high:.0f}] (min {v_min:.1f}, max {v_max:.1f}); exclude invalid sensor readings.",
+                            note=f"{cnt} {noun} outside physical limits [{low:.0f}, {high:.0f}] (min {v_min:.1f}, max {v_max:.1f}); exclude invalid sensor readings.",
                             check_name="physical_limit"
                         ))
 
