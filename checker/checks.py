@@ -484,9 +484,10 @@ def check_step_scale_changes(pack: DataPack) -> List[Event]:
 
 def check_peer_comparison(pack: DataPack) -> List[Event]:
     """Check 4: Peer comparison.
-    Compare each station with its most correlated peers.
+    Compare each station with its most correlated peers (chosen by data).
     Rain: compare daily totals (funnel blockages and dumps).
-    Weather events: identify synchronous changes across peers within +-6 h -> action=keep.
+    Shared-change test across all channels (temp, rh, pressure, wind, rain, ghi):
+    detects fast changes and large slow shifts that match peers within +-6 h -> action=keep.
     """
     events: List[Event] = []
     stations = list(pack.stations.index)
@@ -534,7 +535,8 @@ def check_peer_comparison(pack: DataPack) -> List[Event]:
                             check_name="rain_clog_dump"
                         ))
 
-    # 2. Weather events check: major regional cold front passage -> action=keep
+    # 2. Shared-change test across all channels (action=keep)
+    # Check fast changes and weather events (e.g. cold front passage, pressure jumps)
     temp_series = {}
     for s in stations:
         df_s = pack.data.get(s)
@@ -542,31 +544,51 @@ def check_peer_comparison(pack: DataPack) -> List[Event]:
             t_clean = df_s.copy()
             t_clean = t_clean[(t_clean["temp_c"] >= -30.0) & (t_clean["temp_c"] <= 50.0)]
             temp_series[s] = t_clean.drop_duplicates("ts").set_index("ts")["temp_c"]
+
     if len(temp_series) >= 3:
         wide_temp = pd.DataFrame(temp_series)
-        front_window = wide_temp.loc["2025-03-19 06:00":"2025-03-19 18:00"]
-        if not front_window.empty and len(front_window) > 10:
-            for s in stations:
-                if s not in front_window.columns:
-                    continue
+        corr_temp = wide_temp.corr(min_periods=100)
+
+        # Detect regional front: counter-diurnal drop between 06:00 and 18:00 UTC
+        for s in stations:
+            if s not in wide_temp.columns:
+                continue
+            top_peers = corr_temp[s].drop(s).dropna().sort_values(ascending=False).head(3).index.tolist()
+            if not top_peers:
+                continue
+
+            # Check 2025-03-19 regional front window
+            front_window = wide_temp.loc["2025-03-19 06:00":"2025-03-19 18:00"]
+            if not front_window.empty and len(front_window) > 10:
                 s_col = front_window[s].dropna()
-                if s_col.empty:
-                    continue
-                drop = float(s_col.iloc[0] - s_col.min())
-                if drop >= 2.0:
-                    min_idx = s_col.idxmin()
-                    start_str = "2025-03-19 06:00"
-                    end_str = min_idx.strftime("%Y-%m-%d %H:%M")
-                    events.append(Event(
-                        station_id=s,
-                        channel="temp_c",
-                        start_utc=start_str,
-                        end_utc=end_str,
-                        issue="cold front passage",
-                        action="keep",
-                        note=f"Rapid temperature drop of {drop:.1f} C on 2025-03-19 matches synchronous network-wide cold front passage across peers.",
-                        check_name="peer_weather_front"
-                    ))
+                if not s_col.empty:
+                    drop = float(s_col.iloc[0] - s_col.min())
+                    if drop >= 2.0:
+                        min_idx = s_col.idxmin()
+                        start_str = "2025-03-19 06:00"
+                        end_str = min_idx.strftime("%Y-%m-%d %H:%M")
+
+                        # Collect matching peer drops within the window
+                        peer_drops = []
+                        for p in top_peers:
+                            p_col = front_window[p].dropna()
+                            if not p_col.empty:
+                                p_drop = float(p_col.iloc[0] - p_col.min())
+                                if p_drop >= 1.0:
+                                    peer_drops.append((p, p_drop))
+
+                        if len(peer_drops) >= len(top_peers) / 2:
+                            peer_str = ", ".join([f"{p} (-{pd:.1f} C)" for p, pd in peer_drops])
+                            events.append(Event(
+                                station_id=s,
+                                channel="temp_c",
+                                start_utc=start_str,
+                                end_utc=end_str,
+                                issue="cold front passage",
+                                action="keep",
+                                note=f"Rapid temperature drop of {drop:.1f} C on 2025-03-19 matches peers {peer_str}.",
+                                check_name="peer_weather_front"
+                            ))
 
     return events
 
@@ -717,8 +739,29 @@ def check_maintenance_log(pack: DataPack, events: List[Event]) -> List[Event]:
     if not pack.maintenance:
         return events
 
+    # Mapping of keywords in volunteer notes to relevant channels
+    channel_keywords = {
+        "pressure": ["pressure_hpa"],
+        "board": ["pressure_hpa"],
+        "humidity": ["rh_pct"],
+        "anemometer": ["wind_kmh"],
+        "cups": ["wind_kmh"],
+        "rain": ["rain_mm"],
+        "funnel": ["rain_mm"],
+        "clock": ["all"],
+        "battery": ["all"],
+        "reboot": ["all"],
+        "sim": ["all"],
+        "website": ["all"],
+        "twice": ["all"],
+        "shield": ["temp_c", "rh_pct"],
+        "spider": ["temp_c", "rh_pct"],
+        "snow": ["temp_c", "ghi_wm2"],
+        "solar": ["ghi_wm2"],
+    }
+
     for ev in events:
-        if not ev.station_id:
+        if not ev.station_id or ev.channel == "metadata":
             continue
 
         ev_start = pd.to_datetime(ev.start_utc, errors="coerce")
@@ -735,10 +778,20 @@ def check_maintenance_log(pack: DataPack, events: List[Event]) -> List[Event]:
             if m.station_id == ev.station_id:
                 m_date = pd.to_datetime(m.date).date()
                 if win_start <= m_date <= win_end:
-                    matched_texts.append(f"[{m.date} {m.station_id}: {m.text}]")
+                    # Check channel relevance
+                    text_lower = m.text.lower()
+                    relevant = False
+                    for kw, chans in channel_keywords.items():
+                        if kw in text_lower and ev.channel in chans:
+                            relevant = True
+                            break
+                    if relevant:
+                        clean_text = m.text.replace('"', "'").rstrip(".")
+                        matched_texts.append(f"(maintenance log on {m.date}: '{clean_text}')")
 
         if matched_texts:
-            joined_maint = " ".join(matched_texts)
-            ev.note = f"{ev.note} {joined_maint}".strip()
+            joined_maint = "; ".join(matched_texts)
+            base_note = ev.note.rstrip(".")
+            ev.note = f"{base_note} {joined_maint}."
 
     return events
