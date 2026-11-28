@@ -184,7 +184,7 @@ def _find_best_l1_split(y: np.ndarray, min_seg: int) -> Optional[int]:
 
 
 def _locate_changepoint_10m(
-    series: pd.Series, coarse_agg: str = "median"
+    series: pd.Series, coarse_agg: str = "median", check_series: Optional[pd.Series] = None
 ) -> Optional[Tuple[pd.Timestamp, float, float, float]]:
     """Find coarse 12h split, refine on a 30-min rolling median within +-12h, and walk back if 30+ min before start_utc already shifted."""
     resampled = series.resample("12h")
@@ -213,30 +213,28 @@ def _locate_changepoint_10m(
         if best_10k is not None:
             best_step_ts = sub_10m.index[best_10k]
 
-    # Verify the 3 hours prior to start_utc: walk back while >= 30 min immediately before is already at new level
+    # Verify the 3 hours prior to start_utc on check_series (or series): walk back while >= 30 min (3 readings) immediately before is already at new level
+    ref_s = check_series if check_series is not None else series
     while True:
-        pre_s = series.loc[:best_step_ts - pd.Timedelta(minutes=1)].dropna()
-        post_s = series.loc[best_step_ts:].dropna()
+        pre_s = ref_s.loc[:best_step_ts - pd.Timedelta(minutes=1)].dropna()
+        post_s = ref_s.loc[best_step_ts:].dropna()
         if pre_s.empty or post_s.empty:
             break
         m_pre, m_post = float(np.median(pre_s)), float(np.median(post_s))
         prior_3h = pre_s.loc[best_step_ts - pd.Timedelta(hours=3):]
         if len(prior_3h) < 3:
             break
-        r30_prior = prior_3h.rolling(3, center=True, min_periods=3).median().dropna()
-        if r30_prior.empty:
-            break
-        closer_post = (r30_prior - m_post).abs() < (r30_prior - m_pre).abs()
-        # Require >= 30 min (at least 3 readings at end of prior_3h) already at new level
-        if not closer_post.iloc[-1]:
-            break
+        closer_raw = (prior_3h - m_post).abs() < (prior_3h - m_pre).abs()
+        # Require at least 3 consecutive readings (>= 30 min) immediately before best_step_ts at the new level
+        n_tail = 0
         walk_idx = None
-        for idx in range(len(closer_post) - 1, -1, -1):
-            if closer_post.iloc[idx]:
-                walk_idx = closer_post.index[idx]
+        for idx in range(len(closer_raw) - 1, -1, -1):
+            if closer_raw.iloc[idx]:
+                n_tail += 1
+                walk_idx = closer_raw.index[idx]
             else:
                 break
-        if walk_idx is not None and walk_idx < best_step_ts:
+        if n_tail >= 3 and walk_idx is not None and walk_idx < best_step_ts:
             best_step_ts = walk_idx
         else:
             break
@@ -642,13 +640,20 @@ def check_step_scale_changes(pack: DataPack) -> List[Event]:
                 continue
 
             p_med = wide_w[top_peers].median(axis=1)
-            valid = (wide_w[s] > 1.0) & (p_med > 1.0)
-            log_r = np.log(wide_w.loc[valid, s] / p_med[valid])
-            cp = _locate_changepoint_10m(log_r, coarse_agg="median")
+            # Ratio of rolling 2-hour sums avoids low-wind log-ratio noise at small speeds
+            sum_s = wide_w[s].rolling("2h", min_periods=6).sum()
+            sum_p = p_med.rolling("2h", min_periods=6).sum()
+            ratio_2h = (sum_s / sum_p.replace(0, np.nan)).dropna()
+            raw_ratio = (wide_w[s] / p_med.replace(0, np.nan)).dropna()
+
+            cp = _locate_changepoint_10m(ratio_2h, coarse_agg="median", check_series=raw_ratio)
             if cp is None:
                 continue
             best_step_ts, snr, m1, m2 = cp
-            scale = float(np.exp(m2) / np.exp(m1))
+            scale = float(m2 / m1) if m1 > 0 else 1.0
+
+            valid = (wide_w[s] > 1.0) & (p_med > 1.0)
+            log_r = np.log(wide_w.loc[valid, s] / p_med[valid])
 
             if snr >= CONFIG["wind_scale_snr_min"] and (scale < CONFIG["wind_scale_bounds"][0] or scale > CONFIG["wind_scale_bounds"][1]):
                 last_ts = str(pack.data[s]["timestamp_utc"].iloc[-1])
