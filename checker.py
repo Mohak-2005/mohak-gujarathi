@@ -59,68 +59,68 @@ DATA_COLUMNS = [
     "ghi_wm2",
 ]
 
-# Physical limits derived from surface meteorological constraints (all units match CSV)
-PHYSICAL_LIMITS = {
-    "rh_pct": (0.0, 100.0),        # Physical limit: relative humidity bounded by 0% and 100% saturation
-    "temp_c": (-60.0, 60.0),       # Physical limit: terrestrial surface air temperature range in deg C
-    "pressure_hpa": (500.0, 1100.0),  # Physical limit: surface station barometric range (up to ~3 km elevation)
-    "wind_kmh": (0.0, 300.0),      # Physical limit: non-negative wind speed below extreme hurricane gusts
-    "wind_dir_deg": (0.0, 360.0),  # Physical limit: compass azimuth degrees
-    "rain_mm": (0.0, 100.0),       # Physical limit: non-negative 10-min rainfall below extreme cloudburst
-    "ghi_wm2": (0.0, 1500.0),      # Physical limit: solar irradiance bounded by zero and solar constant + lensing
+# Single configuration dictionary containing all thresholds and operational bounds.
+# Category tags in comments: [physical limit], [data-derived], or [heuristic].
+CONFIG = {
+    "physical_limits": {
+        "rh_pct": (0.0, 100.0),           # physical limit: saturation bounds 0%..100%
+        "temp_c": (-60.0, 60.0),          # physical limit: terrestrial surface air temperature range (deg C)
+        "pressure_hpa": (500.0, 1100.0),  # physical limit: surface station barometric range (up to ~3 km)
+        "wind_kmh": (0.0, 300.0),         # physical limit: non-negative wind below extreme storm gusts
+        "wind_dir_deg": (0.0, 360.0),     # physical limit: compass azimuth degrees
+        "rain_mm": (0.0, 100.0),          # physical limit: non-negative 10-min rain below extreme cloudburst
+        "ghi_wm2": (0.0, 1500.0),         # physical limit: solar irradiance bounded by zero and TOA+lensing
+    },
+    "spike_min_diff": {
+        "temp_c": 20.0,                   # physical limit: >= 20 deg C jump in 10 min indicates error code
+        "pressure_hpa": 15.0,             # physical limit: >= 15 hPa jump in 10 min indicates error code
+        "rh_pct": 40.0,                   # physical limit: >= 40% jump in 10 min indicates error code
+        "wind_kmh": 80.0,                 # physical limit: >= 80 km/h 10-min jump indicates error code
+        "ghi_wm2": 600.0,                 # physical limit: >= 600 W/m2 single-step isolated jump indicates error code
+    },
+    "spike_sigma_mult": 10.0,             # data-derived: spike deviates by >= 10x local MAD from neighbors
+    "spike_neighbor_sigma_max": 4.0,      # data-derived: immediate neighbors within 4x MAD confirm recovery
+    "stuck_min_hours": 3.0,               # heuristic: >= 3 h of identical non-zero values indicates frozen sensor
+    "step_min_delta": {"pressure_hpa": 3.0, "temp_c": 5.0, "rh_pct": 15.0},  # heuristic: minimum meaningful calibration step
+    "step_snr_min": 5.0,                  # data-derived: step magnitude >= 5x daily diff MAD-noise
+    "wind_scale_snr_min": 2.5,            # data-derived: log-ratio step >= 2.5x daily diff MAD-noise
+    "wind_scale_bounds": (0.6, 1.6),      # heuristic: anemometer calibration factor outside 0.6..1.6
+    "rain_dump_min_day_mm": 10.0,         # heuristic: daily local rain > 10 mm flagged when network is dry
+    "rain_peer_dry_max_mm": 1.0,          # heuristic: peer daily median <= 1 mm defines dry regional day
+    "rain_burst_min_mm": 5.0,             # heuristic: 10-min burst >= 5 mm isolates clog release dump
+    "rain_undercount_peer_min_mm": 0.5,   # heuristic: prior days with peer median >= 0.5 mm identify undercount
+    "rain_local_dry_max_mm": 0.1,         # heuristic: local daily rain <= 0.1 mm during clogged days
+    "z_odd_threshold": 4.0,               # data-derived: anomaly MAD-z >= 4 isolates rare tail events
+    "excursion_tail_z": 2.0,              # data-derived: multi-day excursion envelope anchored at 2 SD
+    "peer_min_change_frac": 0.5,          # heuristic: peer median change must be same sign and >= 50% of station change
+    "diff_noise_z_max": 3.0,              # data-derived: difference series median |z| <= 3 confirms peers tracked weather
+    "diff_scale_floor_frac": 0.15,        # data-derived: floor peer-diff scale at 15% of channel MAD (identical-clone safety)
+    "single_dev_z_min": 6.0,              # data-derived: single-station diff excursion/shift >= 6x MAD indicates fault
+    "single_dev_min_readings": 6,         # heuristic: transient excursion >= 6 readings (1 hour at 10-min)
+    "single_dev_scale_floor_frac": 0.35,  # data-derived: floor deviation scale at 35% of channel MAD against diurnal lag
+    "single_dev_decluster_hours": 24,     # heuristic: >= 24 h separation between 24h diff shift alerts
+    "diag_peer_noise_mult": 1.5,          # data-derived: diagnosis table peer match threshold (1.5x peer MAD)
+    "peer_match_frac": 0.5,               # heuristic: >= 50% of unmasked stations required for regional event
+    "peer_min_count": 2,                  # heuristic: at least 2 unmasked peers required for corroboration
+    "keep_channels": ["temp_c", "rh_pct", "pressure_hpa", "wind_kmh"],  # heuristic: limit keeps to synoptic channels (no GHI/rain)
+    "keep_budget_days_per_event": 7,      # heuristic: limit on human attention keeping top ceil(n_days / 7) network weather events
+    "event_cluster_hours": 12,            # heuristic: group candidates across stations & channels within +-12 h
+    "event_note_max_stations": 6,         # heuristic: list at most 6 stations in keep-row note for readability
+    "corr_min_periods": 100,              # data-derived: minimum overlapping timestamps for correlation
+    "rolling_24h_min_periods": 120,       # heuristic: >= 20h coverage in 24h window avoids boundary aliasing
+    "ghi_zero_frac_thresh": 0.35,         # physical limit: >35% exact zeros triggers daytime non-zero MAD fallback
+    "merge_keep_gap_hours": 12,           # heuristic: decluster window (12 h) for repeated channel peaks
+    "merge_fault_gap_hours": 2,           # heuristic: merge adjacent sensor faults within 2 h
+    "peer_window_hours": 6,               # heuristic: +-6 h synoptic travel tolerance for peer comparison
+    "gps_min_fixes": 5,                   # heuristic: minimum valid GPS fixes for median position/offset
+    "gps_dist_km_max": 1.0,               # heuristic: > 1 km offset between GPS and stations.csv triggers metadata flag
+    "gps_spread_deg_max": 0.05,           # physical limit: GPS coordinate std < 0.05 deg confirms stable position lock
+    "gps_offset_min_sec": 120.0,          # heuristic: clock offset >= 120 s (2 min) flags logger clock error
+    "solar_offset_min_h": 2.0,            # physical limit: solar noon >= 2 h shifted detects missing-GPS clock error
+    "solar_bad_days_min": 7,              # heuristic: >= 7 shifted days confirms persistent solar noon offset
+    "maint_window_days": 1,               # heuristic: attach volunteer log notes within +-1 day of fault
+    "maint_whole_period_frac": 0.8,       # heuristic: suppress log notes on whole-period flags (>= 80% span)
 }
-
-# Physical/meteorological minimum 10-minute jump magnitudes for single-sample error-code spikes
-SPIKE_MIN_DIFF = {
-    "temp_c": 20.0,       # Physical limit: air temperature jump >= 20 deg C in 10 min indicates error code
-    "pressure_hpa": 15.0, # Physical limit: barometric jump >= 15 hPa in 10 min indicates error code
-    "rh_pct": 40.0,       # Physical limit: humidity jump >= 40% in 10 min indicates error code
-    "wind_kmh": 80.0,     # Physical limit: sustained 10-min wind speed jump >= 80 km/h indicates error code
-    "ghi_wm2": 600.0,     # Physical limit: isolated single-step irradiance jump >= 600 W/m2 indicates error code
-}
-
-# Data-derived statistical & operational thresholds
-SPIKE_SIGMA_MULT = 10.0         # Data-derived: 10x local MAD above surrounding median defines extreme isolated outlier
-SPIKE_NEIGHBOR_SIGMA_MAX = 4.0  # Data-derived: adjacent readings within 4x local MAD confirm baseline recovery
-STUCK_MIN_HOURS = 3.0           # Heuristic/operational: >= 3 hours of identical non-zero readings indicates frozen sensor
-STEP_MIN_DELTA = {"pressure_hpa": 3.0, "temp_c": 5.0, "rh_pct": 15.0}  # Physical/operational: calibration-significant offset
-STEP_SNR_MIN = 5.0              # Data-derived: persistent step magnitude >= 5x daily diff MAD-noise
-WIND_SCALE_SNR_MIN = 2.5        # Data-derived: log-ratio step >= 2.5x daily diff MAD-noise
-WIND_SCALE_BOUNDS = (0.6, 1.6)  # Physical/operational: calibration shift outside +/-40-60% sensitivity
-RAIN_DUMP_MIN_DAY_MM = 10.0     # Operational heuristic: substantial single-day accumulation (> 10 mm) suspicious if dry elsewhere
-RAIN_PEER_DRY_MAX_MM = 1.0      # Operational heuristic: peer network median <= 1 mm indicates dry regional day
-RAIN_BURST_MIN_MM = 5.0         # Operational heuristic: 10-min dump spike >= 5 mm flags funnel clearing
-RAIN_UNDERCOUNT_PEER_MIN_MM = 0.5  # Operational heuristic: backward scan threshold where peers clearly recorded rain
-RAIN_LOCAL_DRY_MAX_MM = 0.1     # Operational heuristic: negligible/zero local daily rain during clogged period
-
-Z_ODD_THRESHOLD = 4.0           # Data-derived: MAD-based robust |z| >= 4 isolates genuine tail events (~0.006% Gaussian)
-EXCURSION_TAIL_Z = 2.0          # Data-derived: contiguous multi-day excursion envelope anchored at >= 2 SD
-PEER_MIN_CHANGE_FRAC = 0.5      # Data-derived peer test: median peer change must be same sign and >= 50% of station change
-DIFF_NOISE_Z_MAX = 3.0          # Data-derived peer test: station-minus-peer difference robust z must stay <= 3 over window
-DIAG_PEER_NOISE_MULT = 1.5      # Data-derived: pre-fix diagnostic peer match threshold (>= 1.5x peer MAD)
-PEER_MATCH_FRAC = 0.5           # Data-derived consensus: >= half of available unmasked stations involved
-PEER_MIN_COUNT = 2              # Data-derived minimum: at least 2 unmasked peers required for regional corroboration
-KEEP_CHANNELS = ["temp_c", "rh_pct", "pressure_hpa", "wind_kmh"]  # Heuristic: exclude GHI cloud noise and rain (daily totals)
-KEEP_BUDGET_DAYS_PER_EVENT = 7  # Heuristic: limit on human attention keeping top ceil(n_days / 7) network weather events
-EVENT_CLUSTER_HOURS = 12        # Heuristic: cluster multi-station/multi-channel weather candidates within +-12 h
-EVENT_NOTE_MAX_STATIONS = 6     # Heuristic: cap keep-row note station list to at most 6 stations for readability
-CORR_MIN_PERIODS = 100          # Data-derived minimum overlapping samples for stable peer correlation
-ROLLING_24H_MIN_PERIODS = 120   # Data-derived: >= 20h of 10-min readings per 24h window prevents edge aliasing
-GHI_ZERO_FRAC_THRESH = 0.35     # Physical diurnal cycle: >35% zero values triggers daytime-only MAD estimation
-GHI_DAYTIME_WM2 = 50.0          # Physical twilight cutoff: irradiance > 50 W/m2 isolates daytime active population
-MERGE_KEEP_GAP_HOURS = 12       # Operational consolidation: merge keep anomalies within 12 h into one event
-MERGE_FAULT_GAP_HOURS = 2       # Operational consolidation: merge adjacent sensor failure readings within 2 h
-PEER_WINDOW_HOURS = 6           # Meteorological synoptic travel tolerance (+-6 h across ridge network)
-
-GPS_MIN_FIXES = 5               # Operational minimum: >= 5 valid NMEA fixes for reliable position/offset estimate
-GPS_DIST_KM_MAX = 1.0           # Physical metadata tolerance: position offset > 1 km indicates misrecorded coordinates
-GPS_SPREAD_DEG_MAX = 0.05       # Physical precision limit: coordinate std < 0.05 deg confirms stable GPS lock
-GPS_OFFSET_MIN_SEC = 120.0      # Operational tolerance: logger clock offset >= 2 min triggers clock check
-SOLAR_OFFSET_MIN_H = 2.0        # Physical solar geometry: daily peak >= 2 h away from longitude solar noon
-SOLAR_BAD_DAYS_MIN = 7          # Operational persistence: >= 7 days shifted confirms systematic clock offset (backup without GPS)
-
-MAINT_WINDOW_DAYS = 1           # Operational correlation: match maintenance log within +-1 day of fault window
-MAINT_WHOLE_PERIOD_FRAC = 0.8   # Operational exclusion: ignore maintenance attachment on whole-period flags (>= 80% duration)
 
 OUTPUT_COLUMNS = ["station_id", "channel", "start_utc", "end_utc", "issue", "action", "note"]
 
@@ -135,7 +135,7 @@ def _robust_scale(s: pd.Series, min_s: float = 0.1, zero_guard: bool = True) -> 
     if len(s_clean) < 10:
         return min_s
 
-    if zero_guard and len(s_clean) >= 20 and (s_clean.abs() < 1e-6).mean() > GHI_ZERO_FRAC_THRESH:
+    if zero_guard and len(s_clean) >= 20 and (s_clean.abs() < 1e-6).mean() > CONFIG["ghi_zero_frac_thresh"]:
         act = s_clean[s_clean.abs() >= 1e-6]
         if len(act) >= 20:
             s_clean = act
@@ -486,8 +486,8 @@ def check_impossible_and_spikes(pack: DataPack) -> List[Event]:
                 continue
 
             flagged_indices = set()
-            if col in PHYSICAL_LIMITS:
-                low, high = PHYSICAL_LIMITS[col]
+            if col in CONFIG["physical_limits"]:
+                low, high = CONFIG["physical_limits"][col]
                 bad_mask = (vals < low) | (vals > high)
                 if bad_mask.any():
                     bad_indices = np.where(bad_mask)[0]
@@ -518,8 +518,8 @@ def check_impossible_and_spikes(pack: DataPack) -> List[Event]:
                             check_name="physical_limit"
                         ))
 
-            if col in SPIKE_MIN_DIFF:
-                min_diff = SPIKE_MIN_DIFF[col]
+            if col in CONFIG["spike_min_diff"]:
+                min_diff = CONFIG["spike_min_diff"][col]
                 for i in range(3, n - 3):
                     if i in flagged_indices:
                         continue
@@ -531,8 +531,8 @@ def check_impossible_and_spikes(pack: DataPack) -> List[Event]:
                     sigma = max(1.4826 * mad, 0.1)
                     diff = abs(vals[i] - med)
 
-                    if diff >= min_diff and diff > SPIKE_SIGMA_MULT * sigma:
-                        if abs(vals[i - 1] - med) < SPIKE_NEIGHBOR_SIGMA_MAX * sigma and abs(vals[i + 1] - med) < SPIKE_NEIGHBOR_SIGMA_MAX * sigma:
+                    if diff >= min_diff and diff > CONFIG["spike_sigma_mult"] * sigma:
+                        if abs(vals[i - 1] - med) < CONFIG["spike_neighbor_sigma_max"] * sigma and abs(vals[i + 1] - med) < CONFIG["spike_neighbor_sigma_max"] * sigma:
                             ts_str = str(df.iloc[i]["timestamp_utc"])
                             flagged_indices.add(i)
                             events.append(Event(
@@ -554,7 +554,7 @@ def check_stuck_sensors(pack: DataPack) -> List[Event]:
             continue
 
         interval_min = float(pack.stations.loc[st_id, "logger_interval_min"])
-        min_count = max(4, int(np.ceil(STUCK_MIN_HOURS * 60.0 / interval_min)))
+        min_count = max(4, int(np.ceil(CONFIG["stuck_min_hours"] * 60.0 / interval_min)))
 
         for col in DATA_COLUMNS:
             if col == "rain_mm" or col not in df.columns:
@@ -602,7 +602,7 @@ def check_step_scale_changes(pack: DataPack) -> List[Event]:
         for s in stations:
             if s not in wide.columns:
                 continue
-            top_peers = wide.corr(min_periods=CORR_MIN_PERIODS)[s].drop(s).dropna().sort_values(ascending=False).head(3).index.tolist()
+            top_peers = wide.corr(min_periods=CONFIG["corr_min_periods"])[s].drop(s).dropna().sort_values(ascending=False).head(3).index.tolist()
             if not top_peers:
                 continue
 
@@ -613,7 +613,7 @@ def check_step_scale_changes(pack: DataPack) -> List[Event]:
             best_step_ts, snr, m1, m2 = cp
             delta = m2 - m1
 
-            if snr >= STEP_SNR_MIN and abs(delta) >= STEP_MIN_DELTA[ch]:
+            if snr >= CONFIG["step_snr_min"] and abs(delta) >= CONFIG["step_min_delta"][ch]:
                 last_ts = str(pack.data[s]["timestamp_utc"].iloc[-1])
                 start_str = best_step_ts.strftime("%Y-%m-%d %H:%M")
                 m_pre = float(np.median(diff.loc[:best_step_ts].dropna()))
@@ -637,7 +637,7 @@ def check_step_scale_changes(pack: DataPack) -> List[Event]:
         for s in stations:
             if s not in wide_w.columns:
                 continue
-            top_peers = wide_w.corr(min_periods=CORR_MIN_PERIODS)[s].drop(s).dropna().sort_values(ascending=False).head(3).index.tolist()
+            top_peers = wide_w.corr(min_periods=CONFIG["corr_min_periods"])[s].drop(s).dropna().sort_values(ascending=False).head(3).index.tolist()
             if not top_peers:
                 continue
 
@@ -650,7 +650,7 @@ def check_step_scale_changes(pack: DataPack) -> List[Event]:
             best_step_ts, snr, m1, m2 = cp
             scale = float(np.exp(m2) / np.exp(m1))
 
-            if snr >= WIND_SCALE_SNR_MIN and (scale < WIND_SCALE_BOUNDS[0] or scale > WIND_SCALE_BOUNDS[1]):
+            if snr >= CONFIG["wind_scale_snr_min"] and (scale < CONFIG["wind_scale_bounds"][0] or scale > CONFIG["wind_scale_bounds"][1]):
                 last_ts = str(pack.data[s]["timestamp_utc"].iloc[-1])
                 start_str = best_step_ts.strftime("%Y-%m-%d %H:%M")
                 log_pre = float(np.median(log_r.loc[:best_step_ts].dropna()))
@@ -692,10 +692,10 @@ def check_peer_comparison(pack: DataPack) -> List[Event]:
         peer_daily = daily_rain[peers].median(axis=1)
 
         for dt in daily_rain.index:
-            if daily_rain.loc[dt, s] <= RAIN_DUMP_MIN_DAY_MM or peer_daily.loc[dt] > RAIN_PEER_DRY_MAX_MM:
+            if daily_rain.loc[dt, s] <= CONFIG["rain_dump_min_day_mm"] or peer_daily.loc[dt] > CONFIG["rain_peer_dry_max_mm"]:
                 continue
             day_sub = wide_rain.loc[str(dt.date()), s]
-            dump_indices = day_sub[day_sub >= RAIN_BURST_MIN_MM].index
+            dump_indices = day_sub[day_sub >= CONFIG["rain_burst_min_mm"]].index
             if len(dump_indices) == 0:
                 continue
 
@@ -706,7 +706,7 @@ def check_peer_comparison(pack: DataPack) -> List[Event]:
             start_day = dt
             for k in range(curr_idx - 1, -1, -1):
                 prev_d = daily_rain.index[k]
-                if peer_daily.loc[prev_d] >= RAIN_UNDERCOUNT_PEER_MIN_MM and daily_rain.loc[prev_d, s] <= RAIN_LOCAL_DRY_MAX_MM:
+                if peer_daily.loc[prev_d] >= CONFIG["rain_undercount_peer_min_mm"] and daily_rain.loc[prev_d, s] <= CONFIG["rain_local_dry_max_mm"]:
                     start_day = prev_d
                 else:
                     break
@@ -773,23 +773,23 @@ def check_anomalies_with_peer_test(pack: DataPack, base_events: List[Event]) -> 
     if len(stations) < 3:
         return events
 
-    anom_wide = _build_masked_anomalies(pack, base_events, KEEP_CHANNELS)
+    anom_wide = _build_masked_anomalies(pack, base_events, CONFIG["keep_channels"])
     if not anom_wide:
         return events
 
     sample_df = next(iter(anom_wide.values()))
     n_days = max(1.0, (sample_df.index[-1] - sample_df.index[0]).total_seconds() / 86400.0)
-    keep_budget = max(1, math.ceil(n_days / KEEP_BUDGET_DAYS_PER_EVENT))
+    keep_budget = max(1, math.ceil(n_days / CONFIG["keep_budget_days_per_event"]))
 
     weather_cands: List[dict] = []
 
     for ch, df_a in anom_wide.items():
-        corr_a = df_a.corr(min_periods=CORR_MIN_PERIODS)
+        corr_a = df_a.corr(min_periods=CONFIG["corr_min_periods"])
         ch_med_scale = float(np.median([_robust_scale(df_a[st], 0.1, True) for st in df_a.columns]))
 
         sig_fast = df_a - df_a.shift(18)
-        pre24 = df_a.rolling("24h", min_periods=ROLLING_24H_MIN_PERIODS).mean()
-        post24 = df_a[::-1].rolling("24h", min_periods=ROLLING_24H_MIN_PERIODS).mean()[::-1]
+        pre24 = df_a.rolling("24h", min_periods=CONFIG["rolling_24h_min_periods"]).mean()
+        post24 = df_a[::-1].rolling("24h", min_periods=CONFIG["rolling_24h_min_periods"]).mean()[::-1]
         sig_shift = post24 - pre24
 
         for det_name, sig_df in [("fast_3h", sig_fast), ("shift_24h", sig_shift), ("excursion_24h", pre24)]:
@@ -801,7 +801,7 @@ def check_anomalies_with_peer_test(pack: DataPack, base_events: List[Event]) -> 
                     continue
                 med, sc = float(s.median()), _robust_scale(s, min_s=0.1, zero_guard=True)
                 z = (s - med) / sc
-                hits = z[z.abs() >= Z_ODD_THRESHOLD]
+                hits = z[z.abs() >= CONFIG["z_odd_threshold"]]
                 if hits.empty:
                     continue
 
@@ -810,10 +810,10 @@ def check_anomalies_with_peer_test(pack: DataPack, base_events: List[Event]) -> 
                     continue
                 diff_a = df_a[st] - df_a[peers].median(axis=1)
                 d_med = float(diff_a.dropna().median()) if not diff_a.dropna().empty else 0.0
-                d_sc = max(_robust_scale(diff_a, min_s=0.1, zero_guard=True), 0.15 * ch_med_scale)
+                d_sc = max(_robust_scale(diff_a, min_s=0.1, zero_guard=True), CONFIG["diff_scale_floor_frac"] * ch_med_scale)
                 dz = (diff_a - d_med) / d_sc
 
-                for ts in _decluster_peaks(hits, min_gap_hours=MERGE_KEEP_GAP_HOURS):
+                for ts in _decluster_peaks(hits, min_gap_hours=CONFIG["merge_keep_gap_hours"]):
                     zval, val_a = float(z.loc[ts]), float(s.loc[ts])
                     sign = 1.0 if zval > 0 else -1.0
 
@@ -822,7 +822,7 @@ def check_anomalies_with_peer_test(pack: DataPack, base_events: List[Event]) -> 
                     elif det_name == "shift_24h":
                         s_t, e_t = ts - pd.Timedelta(hours=12), ts + pd.Timedelta(hours=12)
                     else:
-                        same = z[(sign * z) >= EXCURSION_TAIL_Z]
+                        same = z[(sign * z) >= CONFIG["excursion_tail_z"]]
                         grp = (same.index.to_series().diff() > pd.Timedelta(hours=2)).cumsum()
                         blk = same.index[grp == grp.loc[ts]]
                         s_t, e_t = blk[0], blk[-1]
@@ -830,16 +830,16 @@ def check_anomalies_with_peer_test(pack: DataPack, base_events: List[Event]) -> 
                     # Peer test: (a) median peer change >= 50% of station's change (same sign)
                     p_changes = []
                     for p in peers:
-                        pw = sig_df[p].loc[ts - pd.Timedelta(hours=PEER_WINDOW_HOURS):ts + pd.Timedelta(hours=PEER_WINDOW_HOURS)].dropna()
+                        pw = sig_df[p].loc[ts - pd.Timedelta(hours=CONFIG["peer_window_hours"]):ts + pd.Timedelta(hours=CONFIG["peer_window_hours"])].dropna()
                         if not pw.empty:
                             p_changes.append(float(pw.max() if sign > 0 else pw.min()))
                     med_p = float(np.median(p_changes)) if p_changes else 0.0
-                    cond_a = len(p_changes) >= max(PEER_MIN_COUNT, len(peers) // 2) and (sign * med_p >= PEER_MIN_CHANGE_FRAC * abs(val_a))
+                    cond_a = len(p_changes) >= max(CONFIG["peer_min_count"], len(peers) // 2) and (sign * med_p >= CONFIG["peer_min_change_frac"] * abs(val_a))
 
                     # Peer test: (b) difference series stays within its own noise (robust z <= 3)
                     dw = dz.loc[s_t:e_t].dropna().abs()
                     med_dz = float(dw.median()) if not dw.empty else 999.0
-                    cond_b = med_dz <= DIFF_NOISE_Z_MAX
+                    cond_b = med_dz <= CONFIG["diff_noise_z_max"]
 
                     if cond_a and cond_b:
                         weather_cands.append({
@@ -862,7 +862,7 @@ def check_anomalies_with_peer_test(pack: DataPack, base_events: List[Event]) -> 
     for cand in weather_cands:
         placed = False
         for cl in clusters:
-            if abs((cand["ts"] - cl["center"]).total_seconds()) <= EVENT_CLUSTER_HOURS * 3600:
+            if abs((cand["ts"] - cl["center"]).total_seconds()) <= CONFIG["event_cluster_hours"] * 3600:
                 cl["items"].append(cand)
                 cl["center"] = pd.Timestamp(np.mean([x["ts"].value for x in cl["items"]]))
                 placed = True
@@ -876,7 +876,7 @@ def check_anomalies_with_peer_test(pack: DataPack, base_events: List[Event]) -> 
         involved_chs = sorted(list({x["ch"] for x in items}))
         unmasked_set = set()
         for ch in involved_chs:
-            win = anom_wide[ch].loc[cl["center"] - pd.Timedelta(hours=EVENT_CLUSTER_HOURS):cl["center"] + pd.Timedelta(hours=EVENT_CLUSTER_HOURS)]
+            win = anom_wide[ch].loc[cl["center"] - pd.Timedelta(hours=CONFIG["event_cluster_hours"]):cl["center"] + pd.Timedelta(hours=CONFIG["event_cluster_hours"])]
             for st in win.columns:
                 if win[st].notna().any():
                     unmasked_set.add(st)
@@ -889,7 +889,7 @@ def check_anomalies_with_peer_test(pack: DataPack, base_events: List[Event]) -> 
 
         n_involved = len(per_st_best)
         n_unmasked = max(len(unmasked_set), n_involved)
-        if n_involved < max(PEER_MIN_COUNT, n_unmasked * PEER_MATCH_FRAC):
+        if n_involved < max(CONFIG["peer_min_count"], n_unmasked * CONFIG["peer_match_frac"]):
             continue
 
         med_z = float(np.median([abs(v["z"]) for v in per_st_best.values()]))
@@ -899,7 +899,7 @@ def check_anomalies_with_peer_test(pack: DataPack, base_events: List[Event]) -> 
         ev_s = min(x["s_t"] for x in items).strftime("%Y-%m-%d %H:%M")
         ev_e = max(x["e_t"] for x in items).strftime("%Y-%m-%d %H:%M")
 
-        top_items = sorted(per_st_best.values(), key=lambda x: abs(x["z"]), reverse=True)[:EVENT_NOTE_MAX_STATIONS]
+        top_items = sorted(per_st_best.values(), key=lambda x: abs(x["z"]), reverse=True)[:CONFIG["event_note_max_stations"]]
         st_str = ", ".join(f"{it['st']} ({it['ch']} {it['val']:+.1f}, z={it['z']:+.1f})" for it in top_items)
         ch_label = involved_chs[0] if len(involved_chs) == 1 else ", ".join(involved_chs)
         note = f"Regional weather event across {ch_label} confirmed by {n_involved} of {n_unmasked} unmasked stations (median |z|={med_z:.1f}: {st_str})."
@@ -926,7 +926,7 @@ def check_single_station_deviations(pack: DataPack, existing_events: List[Event]
     if len(stations) < 3:
         return events
 
-    anom_wide = _build_masked_anomalies(pack, existing_events, KEEP_CHANNELS)
+    anom_wide = _build_masked_anomalies(pack, existing_events, CONFIG["keep_channels"])
     if not anom_wide:
         return events
 
@@ -937,7 +937,7 @@ def check_single_station_deviations(pack: DataPack, existing_events: List[Event]
             if st not in df_a.columns:
                 continue
             peers = [p for p in stations if p != st and p in df_a.columns]
-            if len(peers) < PEER_MIN_COUNT:
+            if len(peers) < CONFIG["peer_min_count"]:
                 continue
 
             peer_med_a = df_a[peers].median(axis=1)
@@ -947,7 +947,7 @@ def check_single_station_deviations(pack: DataPack, existing_events: List[Event]
                 continue
 
             d_med = float(s_clean.median())
-            d_sc = max(_robust_scale(diff_a, min_s=0.1, zero_guard=True), 0.35 * ch_med_scale)
+            d_sc = max(_robust_scale(diff_a, min_s=0.1, zero_guard=True), CONFIG["single_dev_scale_floor_frac"] * ch_med_scale)
             dz = (diff_a - d_med) / d_sc
 
             # Collect already-flagged intervals for this station/channel to avoid duplicate excludes
@@ -958,10 +958,10 @@ def check_single_station_deviations(pack: DataPack, existing_events: List[Event]
             ]
 
             # 1. Transient excursions >= 6 SD lasting >= 1 hour (6 x 10-min intervals)
-            exc = dz.abs() >= 6.0
+            exc = dz.abs() >= CONFIG["single_dev_z_min"]
             grp = (~exc).cumsum()
             for g, cnt in exc.groupby(grp).sum().items():
-                if cnt < 6:
+                if cnt < CONFIG["single_dev_min_readings"]:
                     continue
                 idx = dz.index[grp == g]
                 s_t, e_t = idx[0], idx[-1]
@@ -982,13 +982,13 @@ def check_single_station_deviations(pack: DataPack, existing_events: List[Event]
                 ))
 
             # 2. Large shift in 24h mean of difference series (>= 6 SD)
-            pre_d = diff_a.rolling("24h", min_periods=ROLLING_24H_MIN_PERIODS).mean()
-            post_d = diff_a[::-1].rolling("24h", min_periods=ROLLING_24H_MIN_PERIODS).mean()[::-1]
+            pre_d = diff_a.rolling("24h", min_periods=CONFIG["rolling_24h_min_periods"]).mean()
+            post_d = diff_a[::-1].rolling("24h", min_periods=CONFIG["rolling_24h_min_periods"]).mean()[::-1]
             sh_d = post_d - pre_d
             if not sh_d.dropna().empty:
-                sh_sc = max(_robust_scale(sh_d, min_s=0.1, zero_guard=True), 0.35 * ch_med_scale)
+                sh_sc = max(_robust_scale(sh_d, min_s=0.1, zero_guard=True), CONFIG["single_dev_scale_floor_frac"] * ch_med_scale)
                 sh_z = (sh_d - sh_d.median()) / sh_sc
-                for ts in _decluster_peaks(sh_z[sh_z.abs() >= 6.0], min_gap_hours=24):
+                for ts in _decluster_peaks(sh_z[sh_z.abs() >= CONFIG["single_dev_z_min"]], min_gap_hours=CONFIG["single_dev_decluster_hours"]):
                     s_t, e_t = ts - pd.Timedelta(hours=12), ts + pd.Timedelta(hours=12)
                     if any(pd.notna(fs) and pd.notna(fe) and s_t <= fe and e_t >= fs for fs, fe in already_flagged):
                         continue
@@ -1028,13 +1028,13 @@ def check_gps(pack: DataPack) -> List[Event]:
             continue
 
         valid_coords = valid.dropna(subset=["lat", "lon"])
-        if len(valid_coords) >= GPS_MIN_FIXES:
+        if len(valid_coords) >= CONFIG["gps_min_fixes"]:
             med_lat, med_lon = float(np.median(valid_coords["lat"])), float(np.median(valid_coords["lon"]))
             std_lat, std_lon = float(np.std(valid_coords["lat"])), float(np.std(valid_coords["lon"]))
             meta_lat, meta_lon = float(pack.stations.loc[st_id, "lat"]), float(pack.stations.loc[st_id, "lon"])
             dist_km = float(np.hypot((med_lat - meta_lat) * 111.0, (med_lon - meta_lon) * 111.0 * np.cos(np.radians(meta_lat))))
 
-            if dist_km > GPS_DIST_KM_MAX and std_lat < GPS_SPREAD_DEG_MAX and std_lon < GPS_SPREAD_DEG_MAX:
+            if dist_km > CONFIG["gps_dist_km_max"] and std_lat < CONFIG["gps_spread_deg_max"] and std_lon < CONFIG["gps_spread_deg_max"]:
                 df_s = pack.data.get(st_id)
                 start_ts = str(df_s["timestamp_utc"].iloc[0]) if df_s is not None and not df_s.empty else "start"
                 end_ts = str(df_s["timestamp_utc"].iloc[-1]) if df_s is not None and not df_s.empty else "end"
@@ -1046,8 +1046,8 @@ def check_gps(pack: DataPack) -> List[Event]:
                 ))
 
         valid_offsets = valid.dropna(subset=["offset_sec"])
-        bad_offsets = valid_offsets[valid_offsets["offset_sec"].abs() >= GPS_OFFSET_MIN_SEC] if not valid_offsets.empty else valid_offsets
-        if len(bad_offsets) >= GPS_MIN_FIXES:
+        bad_offsets = valid_offsets[valid_offsets["offset_sec"].abs() >= CONFIG["gps_offset_min_sec"]] if not valid_offsets.empty else valid_offsets
+        if len(bad_offsets) >= CONFIG["gps_min_fixes"]:
             med_offset_sec = float(bad_offsets["offset_sec"].median())
             med_offset_min = med_offset_sec / 60.0
             shift_fix_hours = -round(med_offset_sec / 3600.0)
@@ -1076,7 +1076,7 @@ def check_solar_noon(pack: DataPack) -> List[Event]:
         has_gps_clock = False
         if gps_df is not None and not gps_df.empty:
             valid_gps = gps_df[gps_df["status"] == "A"]
-            if (valid_gps["offset_sec"].abs() >= GPS_OFFSET_MIN_SEC).sum() >= GPS_MIN_FIXES:
+            if (valid_gps["offset_sec"].abs() >= CONFIG["gps_offset_min_sec"]).sum() >= CONFIG["gps_min_fixes"]:
                 has_gps_clock = True
 
         df_s = pack.data.get(st_id)
@@ -1088,8 +1088,8 @@ def check_solar_noon(pack: DataPack) -> List[Event]:
         daily_peaks = df_clean["ghi_wm2"].groupby(df_clean.index.date).idxmax()
         offsets = daily_peaks.map(lambda t: t.hour + t.minute / 60.0) - exp_noon_utc
 
-        bad_days = offsets[offsets.abs() >= SOLAR_OFFSET_MIN_H]
-        if len(bad_days) >= SOLAR_BAD_DAYS_MIN:
+        bad_days = offsets[offsets.abs() >= CONFIG["solar_offset_min_h"]]
+        if len(bad_days) >= CONFIG["solar_bad_days_min"]:
             med_shift = float(bad_days.median())
             shift_hours = round(med_shift)
             start_date, end_date = bad_days.index[0].strftime("%Y-%m-%d"), bad_days.index[-1].strftime("%Y-%m-%d")
@@ -1128,11 +1128,11 @@ def check_maintenance_log(pack: DataPack, events: List[Event]) -> List[Event]:
         df_s = pack.data.get(ev.station_id)
         if df_s is not None and not df_s.empty:
             total_dur = (df_s["ts"].iloc[-1] - df_s["ts"].iloc[0]).total_seconds()
-            if total_dur > 0 and (ev_end - ev_start).total_seconds() >= MAINT_WHOLE_PERIOD_FRAC * total_dur:
+            if total_dur > 0 and (ev_end - ev_start).total_seconds() >= CONFIG["maint_whole_period_frac"] * total_dur:
                 continue
 
-        win_start = (ev_start - pd.Timedelta(days=MAINT_WINDOW_DAYS)).date()
-        win_end = (ev_end + pd.Timedelta(days=MAINT_WINDOW_DAYS)).date()
+        win_start = (ev_start - pd.Timedelta(days=CONFIG["maint_window_days"])).date()
+        win_end = (ev_end + pd.Timedelta(days=CONFIG["maint_window_days"])).date()
 
         matched_texts = []
         for m in pack.maintenance:
@@ -1182,7 +1182,7 @@ def decide_flags(pack: DataPack, events: List[Event]) -> List[Event]:
             c_end = pd.to_datetime(curr.end_utc, errors="coerce")
             n_start = pd.to_datetime(nxt.start_utc, errors="coerce")
             n_end = pd.to_datetime(nxt.end_utc, errors="coerce")
-            if curr.action != "keep" and pd.notna(c_end) and pd.notna(n_start) and n_start <= c_end + pd.Timedelta(hours=MERGE_FAULT_GAP_HOURS) and curr.action == nxt.action:
+            if curr.action != "keep" and pd.notna(c_end) and pd.notna(n_start) and n_start <= c_end + pd.Timedelta(hours=CONFIG["merge_fault_gap_hours"]) and curr.action == nxt.action:
                 curr.end_utc = max(c_end, n_end).strftime("%Y-%m-%d %H:%M")
                 if curr.issue != nxt.issue and ("physical limit" in curr.issue or "stuck" in curr.issue):
                     curr.issue = "sensor failure"
@@ -1262,8 +1262,8 @@ def diagnose_pack(pack: DataPack) -> None:
         df_ch = pd.DataFrame(s_dict)
 
         sig_a = df_ch.rolling("3h", min_periods=6).sum() if ch == "rain_mm" else df_ch - df_ch.shift(18)
-        pre_24 = df_ch.rolling("24h", min_periods=ROLLING_24H_MIN_PERIODS).mean()
-        post_24 = df_ch[::-1].rolling("24h", min_periods=ROLLING_24H_MIN_PERIODS).mean()[::-1]
+        pre_24 = df_ch.rolling("24h", min_periods=CONFIG["rolling_24h_min_periods"]).mean()
+        post_24 = df_ch[::-1].rolling("24h", min_periods=CONFIG["rolling_24h_min_periods"]).mean()[::-1]
         sig_b = post_24 - pre_24
         sig_c = pre_24 - pre_24.median()
 
@@ -1285,12 +1285,12 @@ def diagnose_pack(pack: DataPack) -> None:
                 for ts in _decluster_peaks(z_df[st], min_gap_hours=24, top_k=10):
                     unit_val, z_val = float(sig_df.loc[ts, st]), float(z_df.loc[ts, st])
                     sign = 1.0 if z_val >= 0 else -1.0
-                    w_start, w_end = ts - pd.Timedelta(hours=PEER_WINDOW_HOURS), ts + pd.Timedelta(hours=PEER_WINDOW_HOURS)
+                    w_start, w_end = ts - pd.Timedelta(hours=CONFIG["peer_window_hours"]), ts + pd.Timedelta(hours=CONFIG["peer_window_hours"])
 
                     k_match = 0
                     for p in other:
                         pw = z_df.loc[w_start:w_end, p].dropna()
-                        if not pw.empty and sign * float(pw.max() if sign > 0 else pw.min()) >= DIAG_PEER_NOISE_MULT:
+                        if not pw.empty and sign * float(pw.max() if sign > 0 else pw.min()) >= CONFIG["diag_peer_noise_mult"]:
                             k_match += 1
 
                     start_str = (ts - start_offset).strftime("%Y-%m-%d %H:%M")
