@@ -550,14 +550,14 @@ def check_step_scale_changes(pack: DataPack) -> List[Event]:
 
             peer_ref = wide[top_peers].median(axis=1)
             diff = wide[s] - peer_ref
-            d_res = diff.resample("1D").mean().dropna()
-            if len(d_res) < 14:
+            d_res = diff.resample("12h").median().dropna()
+            if len(d_res) < 24:
                 continue
 
             y = d_res.to_numpy()
             n = len(y)
             min_loss, best_k = float("inf"), None
-            for k in range(5, n - 5):
+            for k in range(10, n - 10):
                 loss = np.sum(np.abs(y[:k] - np.median(y[:k]))) + np.sum(np.abs(y[k:] - np.median(y[k:])))
                 if loss < min_loss:
                     min_loss, best_k = loss, k
@@ -576,13 +576,13 @@ def check_step_scale_changes(pack: DataPack) -> List[Event]:
 
             min_step_thresh = 3.0 if ch == "pressure_hpa" else (5.0 if ch == "temp_c" else 15.0)
             if snr >= 5.0 and abs(delta) >= min_step_thresh:
-                day_start = d_res.index[best_k]
-                search_start = day_start - pd.Timedelta(days=1)
-                search_end = day_start + pd.Timedelta(days=1)
-                # Locate changepoint directly at 10-minute resolution
+                coarse_ts = d_res.index[best_k]
+                search_start = coarse_ts - pd.Timedelta(hours=12)
+                search_end = coarse_ts + pd.Timedelta(hours=12)
+                # Search for best split within +-12 h on the 10-minute peer-difference series
                 sub_10m = diff.loc[search_start:search_end].dropna()
 
-                best_step_ts = day_start
+                best_step_ts = coarse_ts
                 if len(sub_10m) >= 20:
                     y10 = sub_10m.values
                     min_10_loss, best_10k = float("inf"), None
@@ -591,6 +591,7 @@ def check_step_scale_changes(pack: DataPack) -> List[Event]:
                         if loss10 < min_10_loss:
                             min_10_loss, best_10k = loss10, k10
                     if best_10k is not None:
+                        # start_utc = first reading after the split
                         best_step_ts = sub_10m.index[best_10k]
 
                 df_s = pack.data[s]
@@ -632,14 +633,14 @@ def check_step_scale_changes(pack: DataPack) -> List[Event]:
             p_med = wide_w[top_peers].median(axis=1)
             valid = (wide_w[s] > 1.0) & (p_med > 1.0)
             log_r = np.log(wide_w.loc[valid, s] / p_med[valid])
-            d_res = log_r.resample("1D").median().dropna()
-            if len(d_res) < 14:
+            d_res = log_r.resample("12h").median().dropna()
+            if len(d_res) < 24:
                 continue
 
             y = d_res.to_numpy()
             n = len(y)
             min_loss, best_k = float("inf"), None
-            for k in range(5, n - 5):
+            for k in range(10, n - 10):
                 loss = np.sum(np.abs(y[:k] - np.median(y[:k]))) + np.sum(np.abs(y[k:] - np.median(y[k:])))
                 if loss < min_loss:
                     min_loss, best_k = loss, k
@@ -658,13 +659,13 @@ def check_step_scale_changes(pack: DataPack) -> List[Event]:
             snr = abs(delta_log) / noise
 
             if snr >= 2.5 and (scale < 0.6 or scale > 1.6):
-                day_start = d_res.index[best_k]
-                search_start = day_start - pd.Timedelta(days=1)
-                search_end = day_start + pd.Timedelta(days=1)
-                # Locate changepoint directly at 10-minute resolution
+                coarse_ts = d_res.index[best_k]
+                search_start = coarse_ts - pd.Timedelta(hours=12)
+                search_end = coarse_ts + pd.Timedelta(hours=12)
+                # Search for best split within +-12 h on the 10-minute log-ratio series
                 sub_w_10m = log_r.loc[search_start:search_end].dropna()
 
-                best_step_ts = day_start
+                best_step_ts = coarse_ts
                 if len(sub_w_10m) >= 20:
                     yw10 = sub_w_10m.values
                     min_w_loss, best_wk = float("inf"), None
@@ -673,6 +674,7 @@ def check_step_scale_changes(pack: DataPack) -> List[Event]:
                         if loss_w < min_w_loss:
                             min_w_loss, best_wk = loss_w, kw
                     if best_wk is not None:
+                        # start_utc = first reading after the split
                         best_step_ts = sub_w_10m.index[best_wk]
 
                 df_s = pack.data[s]
