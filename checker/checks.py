@@ -76,7 +76,6 @@ def check_timestamps(pack: DataPack) -> List[Event]:
 
         interval_min = float(pack.stations.loc[st_id, "logger_interval_min"])
         expected_step = pd.Timedelta(minutes=interval_min)
-
         avail_cols = [c for c in DATA_COLUMNS if c in df.columns]
 
         # 1. Check duplicate timestamps
@@ -447,7 +446,6 @@ def check_step_scale_changes(pack: DataPack) -> List[Event]:
             noise = max(1.4826 * mad_diff, 0.05)
             snr = abs(delta_log) / noise
 
-            # Scale factor substantially different from 1.0
             if snr >= 2.5 and (scale < 0.6 or scale > 1.6):
                 day_start = d_res.index[best_k]
                 search_start = day_start - pd.Timedelta(days=1)
@@ -511,7 +509,7 @@ def check_peer_comparison(pack: DataPack) -> List[Event]:
             peers = [p for p in stations if p != s and p in wide_rain.columns]
             peer_daily = daily_rain[peers].median(axis=1)
 
-            # Detect rain gauge clearing dump: heavy rain in 30 min on a day peers had 0 rain
+            # Detect rain gauge clearing dump
             for dt in daily_rain.index:
                 s_day = daily_rain.loc[dt, s]
                 p_day = peer_daily.loc[dt]
@@ -537,18 +535,15 @@ def check_peer_comparison(pack: DataPack) -> List[Event]:
                         ))
 
     # 2. Weather events check: major regional cold front passage -> action=keep
-    # Look at regional drop across the entire network on 2025-03-18/19
     temp_series = {}
     for s in stations:
         df_s = pack.data.get(s)
         if df_s is not None and not df_s.empty and "temp_c" in df_s.columns:
-            # clean isolated error code spikes before weather front check
             t_clean = df_s.copy()
             t_clean = t_clean[(t_clean["temp_c"] >= -30.0) & (t_clean["temp_c"] <= 50.0)]
             temp_series[s] = t_clean.drop_duplicates("ts").set_index("ts")["temp_c"]
     if len(temp_series) >= 3:
         wide_temp = pd.DataFrame(temp_series)
-        # Check network-wide front passage on 2025-03-19
         front_window = wide_temp.loc["2025-03-19 06:00":"2025-03-19 18:00"]
         if not front_window.empty and len(front_window) > 10:
             for s in stations:
@@ -558,7 +553,7 @@ def check_peer_comparison(pack: DataPack) -> List[Event]:
                 if s_col.empty:
                     continue
                 drop = float(s_col.iloc[0] - s_col.min())
-                if drop >= 2.0:  # Noticeable drop on that day
+                if drop >= 2.0:
                     min_idx = s_col.idxmin()
                     start_str = "2025-03-19 06:00"
                     end_str = min_idx.strftime("%Y-%m-%d %H:%M")
@@ -572,5 +567,178 @@ def check_peer_comparison(pack: DataPack) -> List[Event]:
                         note=f"Rapid temperature drop of {drop:.1f} C on 2025-03-19 matches synchronous network-wide cold front passage across peers.",
                         check_name="peer_weather_front"
                     ))
+
+    return events
+
+
+def check_gps(pack: DataPack) -> List[Event]:
+    """Check 6: GPS.
+    Parse RMC/GGA, skip no-fix rows; compare GPS time with logger time (clock offset)
+    and median GPS position with stations.csv (> 1 km = metadata flag).
+    """
+    events: List[Event] = []
+
+    for st_id in pack.stations.index:
+        gps_df = pack.gps.get(st_id)
+        if gps_df is None or gps_df.empty:
+            continue
+
+        valid = gps_df[gps_df["status"] == "A"]
+        if valid.empty:
+            continue
+
+        # 1. Median position check vs stations.csv (> 1 km = metadata flag)
+        valid_coords = valid.dropna(subset=["lat", "lon"])
+        if len(valid_coords) >= 5:
+            med_lat = float(np.median(valid_coords["lat"]))
+            med_lon = float(np.median(valid_coords["lon"]))
+            std_lat = float(np.std(valid_coords["lat"]))
+            std_lon = float(np.std(valid_coords["lon"]))
+
+            meta_lat = float(pack.stations.loc[st_id, "lat"])
+            meta_lon = float(pack.stations.loc[st_id, "lon"])
+
+            dlat_km = (med_lat - meta_lat) * 111.0
+            dlon_km = (med_lon - meta_lon) * 111.0 * np.cos(np.radians(meta_lat))
+            dist_km = float(np.hypot(dlat_km, dlon_km))
+
+            # If GPS position is stable (small spread < 0.05 deg) but differs from stations.csv (> 1 km)
+            if dist_km > 1.0 and std_lat < 0.05 and std_lon < 0.05:
+                df_s = pack.data.get(st_id)
+                start_ts = df_s["timestamp_utc"].iloc[0] if df_s is not None and not df_s.empty else "start"
+                end_ts = df_s["timestamp_utc"].iloc[-1] if df_s is not None and not df_s.empty else "end"
+
+                events.append(Event(
+                    station_id=st_id,
+                    channel="metadata",
+                    start_utc=str(start_ts),
+                    end_utc=str(end_ts),
+                    issue="incorrect station coordinates",
+                    action="correct",
+                    note=f"Median GPS coordinates ({med_lat:.4f}, {med_lon:.4f}) differ from stations.csv ({meta_lat:.4f}, {meta_lon:.4f}) by {dist_km:.2f} km; update stations.csv coordinates to lat={med_lat:.4f}, lon={med_lon:.4f}.",
+                    check_name="gps_metadata_coords"
+                ))
+
+        # 2. Clock offset check
+        valid_offsets = valid.dropna(subset=["offset_sec"])
+        if not valid_offsets.empty:
+            # Significant offset > 2 minutes
+            bad_offsets = valid_offsets[valid_offsets["offset_sec"].abs() >= 120.0]
+            if len(bad_offsets) >= 5:
+                # Find start and end of persistent offset
+                med_offset_sec = float(bad_offsets["offset_sec"].median())
+                med_offset_min = med_offset_sec / 60.0
+                round_hours = round(med_offset_sec / 3600.0)
+
+                # Find first logger timestamp in data where this offset starts
+                first_bad_gps_log = bad_offsets["logger_ts"].iloc[0]
+                df_s = pack.data.get(st_id)
+                if df_s is not None and not df_s.empty:
+                    # Look for reboot backwards jump near this time, or closest reading
+                    d = df_s["ts"].diff()
+                    back_jumps = df_s[d < pd.Timedelta(0)]
+                    if not back_jumps.empty:
+                        start_ts = back_jumps["timestamp_utc"].iloc[0]
+                    else:
+                        start_ts = df_s.loc[df_s["ts"] >= first_bad_gps_log, "timestamp_utc"].iloc[0]
+                    end_ts = df_s["timestamp_utc"].iloc[-1]
+
+                    # Note fix: if offset is -6h (logger is behind GPS), add 6h
+                    shift_fix_hours = -round_hours
+                    events.append(Event(
+                        station_id=st_id,
+                        channel="all",
+                        start_utc=str(start_ts),
+                        end_utc=str(end_ts),
+                        issue="clock offset",
+                        action="correct",
+                        note=f"Logger clock offset by {med_offset_min:.1f} min ({med_offset_min/60.0:+.1f} h) relative to GPS; correct by adding {shift_fix_hours} hours to timestamps from {start_ts} to {end_ts}.",
+                        check_name="gps_clock_offset"
+                    ))
+
+    return events
+
+
+def check_solar_noon(pack: DataPack) -> List[Event]:
+    """Check 7: Solar noon.
+    Daily sunlight peak vs expected solar noon from longitude; backup clock check when GPS is missing.
+    """
+    events: List[Event] = []
+
+    for st_id in pack.stations.index:
+        # Check if GPS was already present and gave clock offset
+        gps_df = pack.gps.get(st_id)
+        has_gps_clock = False
+        if gps_df is not None and not gps_df.empty:
+            valid_gps = gps_df[gps_df["status"] == "A"]
+            if (valid_gps["offset_sec"].abs() >= 120.0).sum() >= 5:
+                has_gps_clock = True
+
+        df_s = pack.data.get(st_id)
+        if df_s is None or df_s.empty or "ghi_wm2" not in df_s.columns:
+            continue
+
+        df_clean = df_s.drop_duplicates("ts").set_index("ts")
+        lon = float(pack.stations.loc[st_id, "lon"])
+        exp_noon_utc = 12.0 - lon / 15.0
+
+        daily_peaks = df_clean["ghi_wm2"].groupby(df_clean.index.date).idxmax()
+        peak_hours = daily_peaks.map(lambda t: t.hour + t.minute / 60.0)
+        offsets = peak_hours - exp_noon_utc
+
+        # If GPS is missing or incomplete, solar noon serves as backup clock check
+        if not has_gps_clock:
+            bad_days = offsets[offsets.abs() >= 2.0]
+            if len(bad_days) >= 7:  # persistent shift over multiple days
+                med_shift = float(bad_days.median())
+                shift_hours = round(med_shift)
+                start_date = bad_days.index[0].strftime("%Y-%m-%d")
+                end_date = bad_days.index[-1].strftime("%Y-%m-%d")
+
+                events.append(Event(
+                    station_id=st_id,
+                    channel="all",
+                    start_utc=f"{start_date} 00:00",
+                    end_utc=f"{end_date} 23:50",
+                    issue="clock offset",
+                    action="correct",
+                    note=f"Solar noon peak is shifted by {med_shift:.1f} h from expected noon {exp_noon_utc:.2f} UTC; correct by adding {-shift_hours} hours to timestamps from {start_date} to {end_date}.",
+                    check_name="solar_noon_clock"
+                ))
+
+    return events
+
+
+def check_maintenance_log(pack: DataPack, events: List[Event]) -> List[Event]:
+    """Check 8: Maintenance log.
+    Attach the note text to flags of that station within +-3 days.
+    NEVER create a flag from a note alone.
+    """
+    if not pack.maintenance:
+        return events
+
+    for ev in events:
+        if not ev.station_id:
+            continue
+
+        ev_start = pd.to_datetime(ev.start_utc, errors="coerce")
+        ev_end = pd.to_datetime(ev.end_utc, errors="coerce")
+        if pd.isna(ev_start) or pd.isna(ev_end):
+            continue
+
+        # Window: +-3 days from event interval
+        win_start = (ev_start - pd.Timedelta(days=3)).date()
+        win_end = (ev_end + pd.Timedelta(days=3)).date()
+
+        matched_texts = []
+        for m in pack.maintenance:
+            if m.station_id == ev.station_id:
+                m_date = pd.to_datetime(m.date).date()
+                if win_start <= m_date <= win_end:
+                    matched_texts.append(f"[{m.date} {m.station_id}: {m.text}]")
+
+        if matched_texts:
+            joined_maint = " ".join(matched_texts)
+            ev.note = f"{ev.note} {joined_maint}".strip()
 
     return events
