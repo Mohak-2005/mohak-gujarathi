@@ -4,6 +4,7 @@ Usage: python checker.py <pack_folder> [--diagnose]
 Writes flags.csv in the current working directory.
 """
 from dataclasses import dataclass
+import math
 import os
 import re
 import sys
@@ -94,10 +95,15 @@ RAIN_LOCAL_DRY_MAX_MM = 0.1     # Operational heuristic: negligible/zero local d
 
 Z_ODD_THRESHOLD = 4.0           # Data-derived: MAD-based robust |z| >= 4 isolates genuine tail events (~0.006% Gaussian)
 EXCURSION_TAIL_Z = 2.0          # Data-derived: contiguous multi-day excursion envelope anchored at >= 2 SD
-PEER_NOISE_MULT = 1.0           # Data-derived: peer move >= 1x peer's own robust MAD noise level within +-6 h
+PEER_MIN_CHANGE_FRAC = 0.5      # Data-derived peer test: median peer change must be same sign and >= 50% of station change
+DIFF_NOISE_Z_MAX = 3.0          # Data-derived peer test: station-minus-peer difference robust z must stay <= 3 over window
 DIAG_PEER_NOISE_MULT = 1.5      # Data-derived: pre-fix diagnostic peer match threshold (>= 1.5x peer MAD)
-PEER_MATCH_FRAC = 0.5           # Data-derived consensus: >= half of available unmasked peers moving together
+PEER_MATCH_FRAC = 0.5           # Data-derived consensus: >= half of available unmasked stations involved
 PEER_MIN_COUNT = 2              # Data-derived minimum: at least 2 unmasked peers required for regional corroboration
+KEEP_CHANNELS = ["temp_c", "rh_pct", "pressure_hpa", "wind_kmh"]  # Heuristic: exclude GHI cloud noise and rain (daily totals)
+KEEP_BUDGET_DAYS_PER_EVENT = 7  # Heuristic: limit on human attention keeping top ceil(n_days / 7) network weather events
+EVENT_CLUSTER_HOURS = 12        # Heuristic: cluster multi-station/multi-channel weather candidates within +-12 h
+EVENT_NOTE_MAX_STATIONS = 6     # Heuristic: cap keep-row note station list to at most 6 stations for readability
 CORR_MIN_PERIODS = 100          # Data-derived minimum overlapping samples for stable peer correlation
 ROLLING_24H_MIN_PERIODS = 120   # Data-derived: >= 20h of 10-min readings per 24h window prevents edge aliasing
 GHI_ZERO_FRAC_THRESH = 0.35     # Physical diurnal cycle: >35% zero values triggers daytime-only MAD estimation
@@ -697,26 +703,21 @@ def check_peer_comparison(pack: DataPack) -> List[Event]:
     return events
 
 
-def check_anomalies_with_peer_test(pack: DataPack, base_events: List[Event]) -> List[Event]:
-    """Check 4b: Remove daily cycle, mask base faults, detect odd anomalies (|z| >= 4), and classify via peer test."""
-    events: List[Event] = []
+def _build_masked_anomalies(
+    pack: DataPack, base_events: List[Event], channels: List[str]
+) -> Dict[str, pd.DataFrame]:
+    """Build 10-min daily-cycle-removed anomaly DataFrames masking all already-flagged fault intervals."""
     stations = sorted(list(pack.stations.index))
-    if len(stations) < 3:
-        return events
-
-    channels = ["temp_c", "rh_pct", "pressure_hpa", "wind_kmh", "ghi_wm2"]
     anom_wide: Dict[str, pd.DataFrame] = {}
-    raw_wide: Dict[str, pd.DataFrame] = {}
 
     for ch in channels:
-        anom_dict, raw_dict = {}, {}
+        anom_dict = {}
         for st in stations:
             df = pack.data.get(st)
             if df is None or df.empty or ch not in df.columns:
                 continue
             ser = df.drop_duplicates("ts").set_index("ts")[ch].astype(float).sort_index().resample("10min").mean()
 
-            # Mask all intervals already flagged exclude/correct (except metadata & valid 1st duplicate copy)
             for ev in base_events:
                 if ev.station_id != st or ev.channel == "metadata" or ev.issue == "duplicate timestamps":
                     continue
@@ -726,51 +727,65 @@ def check_anomalies_with_peer_test(pack: DataPack, base_events: List[Event]) -> 
                     if pd.notna(s_t) and pd.notna(e_t):
                         ser.loc[s_t:e_t] = np.nan
 
-            raw_dict[st] = ser
             anom_dict[st] = ser - ser.groupby(ser.index.time).transform("median")
 
         if len(anom_dict) >= 3:
-            raw_wide[ch] = pd.DataFrame(raw_dict)
             anom_wide[ch] = pd.DataFrame(anom_dict)
 
-    det_labels = {
-        "fast_3h": "rapid 3h anomaly change",
-        "shift_24h": "24h mean shift",
-        "excursion_24h": "multi-day 24h mean excursion",
-    }
+    return anom_wide
+
+
+def check_anomalies_with_peer_test(pack: DataPack, base_events: List[Event]) -> List[Event]:
+    """Check 4b: Detect anomaly events (|z| >= 4), test against unmasked peers (50% change & diff z <= 3),
+    cluster corroborated network events across stations & channels (+-12 h), and emit top ceil(n_days/7) keep rows.
+    """
+    events: List[Event] = []
+    stations = sorted(list(pack.stations.index))
+    if len(stations) < 3:
+        return events
+
+    anom_wide = _build_masked_anomalies(pack, base_events, KEEP_CHANNELS)
+    if not anom_wide:
+        return events
+
+    sample_df = next(iter(anom_wide.values()))
+    n_days = max(1.0, (sample_df.index[-1] - sample_df.index[0]).total_seconds() / 86400.0)
+    keep_budget = max(1, math.ceil(n_days / KEEP_BUDGET_DAYS_PER_EVENT))
+
+    weather_cands: List[dict] = []
 
     for ch, df_a in anom_wide.items():
         corr_a = df_a.corr(min_periods=CORR_MIN_PERIODS)
+        ch_med_scale = float(np.median([_robust_scale(df_a[st], 0.1, True) for st in df_a.columns]))
+
         sig_fast = df_a - df_a.shift(18)
         pre24 = df_a.rolling("24h", min_periods=ROLLING_24H_MIN_PERIODS).mean()
         post24 = df_a[::-1].rolling("24h", min_periods=ROLLING_24H_MIN_PERIODS).mean()[::-1]
         sig_shift = post24 - pre24
-        sig_exc = pre24
 
-        chan_candidates = []
-        for det_name, sig_df in [("fast_3h", sig_fast), ("shift_24h", sig_shift), ("excursion_24h", sig_exc)]:
-            sig_stats = {}
-            for st in df_a.columns:
-                s = sig_df[st].dropna()
-                sc = _robust_scale(s, min_s=0.1, zero_guard=True)
-                if ch == "ghi_wm2" and det_name == "fast_3h":
-                    day_sc = _robust_scale(df_a[st].where(raw_wide[ch][st] > GHI_DAYTIME_WM2).dropna(), min_s=0.1, zero_guard=True)
-                    sc = max(sc, day_sc)
-                sig_stats[st] = (float(s.median()) if not s.empty else 0.0, sc)
-
+        for det_name, sig_df in [("fast_3h", sig_fast), ("shift_24h", sig_shift), ("excursion_24h", pre24)]:
             for st in stations:
-                if st not in sig_df.columns or sig_df[st].dropna().empty:
+                if st not in sig_df.columns:
                     continue
                 s = sig_df[st].dropna()
-                med, sc = sig_stats[st]
+                if s.empty:
+                    continue
+                med, sc = float(s.median()), _robust_scale(s, min_s=0.1, zero_guard=True)
                 z = (s - med) / sc
                 hits = z[z.abs() >= Z_ODD_THRESHOLD]
                 if hits.empty:
                     continue
 
-                for ts in _decluster_peaks(hits, min_gap_hours=MERGE_KEEP_GAP_HOURS, top_k=None):
-                    zval = float(z.loc[ts])
-                    val = float(s.loc[ts])
+                peers = corr_a[st].drop(st).dropna().sort_values(ascending=False).index.tolist()
+                if not peers:
+                    continue
+                diff_a = df_a[st] - df_a[peers].median(axis=1)
+                d_med = float(diff_a.dropna().median()) if not diff_a.dropna().empty else 0.0
+                d_sc = max(_robust_scale(diff_a, min_s=0.1, zero_guard=True), 0.15 * ch_med_scale)
+                dz = (diff_a - d_med) / d_sc
+
+                for ts in _decluster_peaks(hits, min_gap_hours=MERGE_KEEP_GAP_HOURS):
+                    zval, val_a = float(z.loc[ts]), float(s.loc[ts])
                     sign = 1.0 if zval > 0 else -1.0
 
                     if det_name == "fast_3h":
@@ -783,55 +798,92 @@ def check_anomalies_with_peer_test(pack: DataPack, base_events: List[Event]) -> 
                         blk = same.index[grp == grp.loc[ts]]
                         s_t, e_t = blk[0], blk[-1]
 
-                    peers = corr_a[st].drop(st).dropna().sort_values(ascending=False).index.tolist()
-                    avail_peers, matched_peers = [], []
+                    # Peer test: (a) median peer change >= 50% of station's change (same sign)
+                    p_changes = []
                     for p in peers:
                         pw = sig_df[p].loc[ts - pd.Timedelta(hours=PEER_WINDOW_HOURS):ts + pd.Timedelta(hours=PEER_WINDOW_HOURS)].dropna()
-                        if pw.empty:
-                            continue
-                        avail_peers.append(p)
-                        pmed, psc = sig_stats[p]
-                        pz_win = (pw - pmed) / psc
-                        p_idx = pz_win.idxmax() if sign > 0 else pz_win.idxmin()
-                        if sign * float(pz_win.loc[p_idx]) >= PEER_NOISE_MULT:
-                            matched_peers.append((p, float(pw.loc[p_idx])))
+                        if not pw.empty:
+                            p_changes.append(float(pw.max() if sign > 0 else pw.min()))
+                    med_p = float(np.median(p_changes)) if p_changes else 0.0
+                    cond_a = len(p_changes) >= max(PEER_MIN_COUNT, len(peers) // 2) and (sign * med_p >= PEER_MIN_CHANGE_FRAC * abs(val_a))
 
-                    corrob = len(avail_peers) >= PEER_MIN_COUNT and len(matched_peers) >= len(avail_peers) * PEER_MATCH_FRAC
-                    chan_candidates.append({
-                        "st": st, "det": det_name, "s_t": s_t, "e_t": e_t,
-                        "val": val, "z": zval, "corrob": corrob,
-                        "matched": matched_peers, "n_avail": len(avail_peers),
-                    })
+                    # Peer test: (b) difference series stays within its own noise (robust z <= 3)
+                    dw = dz.loc[s_t:e_t].dropna().abs()
+                    med_dz = float(dw.median()) if not dw.empty else 999.0
+                    cond_b = med_dz <= DIFF_NOISE_Z_MAX
 
-        by_st: Dict[str, List[dict]] = {}
-        for c in chan_candidates:
-            by_st.setdefault(c["st"], []).append(c)
+                    if cond_a and cond_b:
+                        weather_cands.append({
+                            "st": st, "ch": ch, "det": det_name, "ts": ts,
+                            "s_t": s_t, "e_t": e_t, "val": val_a, "z": zval,
+                        })
+                    elif not cond_a and not cond_b:
+                        # Uncorroborated station anomaly fault -> exclude
+                        s_str, e_str = s_t.strftime("%Y-%m-%d %H:%M"), e_t.strftime("%Y-%m-%d %H:%M")
+                        events.append(Event(
+                            station_id=st, channel=ch, start_utc=s_str, end_utc=e_str,
+                            issue=f"uncorroborated {ch} anomaly", action="exclude",
+                            note=f"{ch} change of {val_a:+.2f} (z={zval:+.1f}) fails peer test (peer median {med_p:+.2f}, diff z={med_dz:.1f}); exclude faulty interval.",
+                            check_name=f"anomaly_{det_name}_fault"
+                        ))
 
-        for st, lst in by_st.items():
-            for outcome_flag in (True, False):
-                sub = sorted([x for x in lst if x["corrob"] is outcome_flag], key=lambda x: x["s_t"])
-                if not sub:
-                    continue
-                merged = [sub[0]]
-                for nxt in sub[1:]:
-                    if nxt["s_t"] <= merged[-1]["e_t"] + pd.Timedelta(hours=MERGE_KEEP_GAP_HOURS):
-                        merged[-1]["e_t"] = max(merged[-1]["e_t"], nxt["e_t"])
-                        if abs(nxt["z"]) > abs(merged[-1]["z"]):
-                            merged[-1].update({k: nxt[k] for k in ("det", "val", "z", "matched", "n_avail")})
-                    else:
-                        merged.append(nxt)
+    # Cluster corroborated weather candidates across stations AND channels within +-12 h into ONE network event
+    weather_cands.sort(key=lambda x: x["ts"])
+    clusters: List[dict] = []
+    for cand in weather_cands:
+        placed = False
+        for cl in clusters:
+            if abs((cand["ts"] - cl["center"]).total_seconds()) <= EVENT_CLUSTER_HOURS * 3600:
+                cl["items"].append(cand)
+                cl["center"] = pd.Timestamp(np.mean([x["ts"].value for x in cl["items"]]))
+                placed = True
+                break
+        if not placed:
+            clusters.append({"center": cand["ts"], "items": [cand]})
 
-                for m in merged:
-                    s_str = m["s_t"].strftime("%Y-%m-%d %H:%M")
-                    e_str = m["e_t"].strftime("%Y-%m-%d %H:%M")
-                    desc = det_labels[m["det"]]
-                    if m["corrob"]:
-                        peer_str = ", ".join(f"{p}: {pv:+.2f}" for p, pv in m["matched"])
-                        note = f"{ch} {desc} of {m['val']:+.2f} (z={m['z']:+.1f}) matches {len(m['matched'])} of {m['n_avail']} unmasked peers ({peer_str})."
-                        events.append(Event(st, ch, s_str, e_str, f"real {desc}", "keep", note, f"anomaly_{m['det']}"))
-                    else:
-                        note = f"{ch} {desc} of {m['val']:+.2f} (z={m['z']:+.1f}) is uncorroborated ({len(m['matched'])} of {m['n_avail']} unmasked peers match); exclude anomalous interval."
-                        events.append(Event(st, ch, s_str, e_str, f"uncorroborated {desc}", "exclude", note, f"anomaly_{m['det']}_uncorrob"))
+    ranked_events = []
+    for cl in clusters:
+        items = cl["items"]
+        involved_chs = sorted(list({x["ch"] for x in items}))
+        unmasked_set = set()
+        for ch in involved_chs:
+            win = anom_wide[ch].loc[cl["center"] - pd.Timedelta(hours=EVENT_CLUSTER_HOURS):cl["center"] + pd.Timedelta(hours=EVENT_CLUSTER_HOURS)]
+            for st in win.columns:
+                if win[st].notna().any():
+                    unmasked_set.add(st)
+
+        # Keep best candidate per station inside this network event (requires station |z| >= 4 already guaranteed above)
+        per_st_best: Dict[str, dict] = {}
+        for x in items:
+            if x["st"] not in per_st_best or abs(x["z"]) > abs(per_st_best[x["st"]]["z"]):
+                per_st_best[x["st"]] = x
+
+        n_involved = len(per_st_best)
+        n_unmasked = max(len(unmasked_set), n_involved)
+        if n_involved < max(PEER_MIN_COUNT, n_unmasked * PEER_MATCH_FRAC):
+            continue
+
+        med_z = float(np.median([abs(v["z"]) for v in per_st_best.values()]))
+        score = n_involved * med_z
+        top_st = max(per_st_best.values(), key=lambda x: abs(x["z"]))["st"]
+        ev_ch = involved_chs[0] if len(involved_chs) == 1 else "all"
+        ev_s = min(x["s_t"] for x in items).strftime("%Y-%m-%d %H:%M")
+        ev_e = max(x["e_t"] for x in items).strftime("%Y-%m-%d %H:%M")
+
+        top_items = sorted(per_st_best.values(), key=lambda x: abs(x["z"]), reverse=True)[:EVENT_NOTE_MAX_STATIONS]
+        st_str = ", ".join(f"{it['st']} ({it['ch']} {it['val']:+.1f}, z={it['z']:+.1f})" for it in top_items)
+        ch_label = involved_chs[0] if len(involved_chs) == 1 else ", ".join(involved_chs)
+        note = f"Regional weather event across {ch_label} confirmed by {n_involved} of {n_unmasked} unmasked stations (median |z|={med_z:.1f}: {st_str})."
+
+        ranked_events.append((score, Event(
+            station_id=top_st, channel=ev_ch, start_utc=ev_s, end_utc=ev_e,
+            issue="regional weather event", action="keep", note=note,
+            check_name="network_weather_event"
+        )))
+
+    ranked_events.sort(reverse=True, key=lambda x: x[0])
+    for _, keep_ev in ranked_events[:keep_budget]:
+        events.append(keep_ev)
 
     return events
 
@@ -1004,9 +1056,7 @@ def decide_flags(pack: DataPack, events: List[Event]) -> List[Event]:
             c_end = pd.to_datetime(curr.end_utc, errors="coerce")
             n_start = pd.to_datetime(nxt.start_utc, errors="coerce")
             n_end = pd.to_datetime(nxt.end_utc, errors="coerce")
-            gap_limit = pd.Timedelta(hours=MERGE_KEEP_GAP_HOURS if curr.action == "keep" else MERGE_FAULT_GAP_HOURS)
-
-            if pd.notna(c_end) and pd.notna(n_start) and n_start <= c_end + gap_limit and curr.action == nxt.action:
+            if curr.action != "keep" and pd.notna(c_end) and pd.notna(n_start) and n_start <= c_end + pd.Timedelta(hours=MERGE_FAULT_GAP_HOURS) and curr.action == nxt.action:
                 curr.end_utc = max(c_end, n_end).strftime("%Y-%m-%d %H:%M")
                 if curr.issue != nxt.issue and ("physical limit" in curr.issue or "stuck" in curr.issue):
                     curr.issue = "sensor failure"
