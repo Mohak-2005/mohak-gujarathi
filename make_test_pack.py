@@ -80,18 +80,22 @@ def make_test_pack(src_pack: str, dst_pack: str, shift_days: int = 40) -> None:
             new_sentence = ",".join(nmea_parts)
             st_gps_lines.append(f"{new_logger_str},{new_sentence}\n")
 
-        # INJECTIONS:
-        # STN01: Clean station! (Zero faults injected)
+        # INJECTIONS (all dates shifted +40 days into April/May):
+        # (a) Shared real weather event across ALL stations: 48h pressure dip of -22 hPa (indices 2600..2888)
+        st_df.loc[2600:2888, "pressure_hpa"] = (st_df.loc[2600:2888, "pressure_hpa"] - 22.0).round(1)
+
+        # STN01: Clean station (zero station-local faults injected)
 
         # STN02: One stuck run on temp_c (50 consecutive identical non-zero readings, 8.3 h)
         if st_name == "STN02":
             stuck_idx_start = 500
             st_df.loc[stuck_idx_start:stuck_idx_start + 49, "temp_c"] = 12.5
 
-        # STN03: One isolated spike on temp_c
+        # STN03: One isolated spike on temp_c + (b) single-station pressure dip fault of SAME size (-22 hPa over 48h)
         elif st_name == "STN03":
             spike_idx = 800
             st_df.loc[spike_idx, "temp_c"] = 85.0
+            st_df.loc[3400:3688, "pressure_hpa"] = (st_df.loc[3400:3688, "pressure_hpa"] - 22.0).round(1)
 
         # STN04: One clock shift (with matching GPS offset)
         elif st_name == "STN04":
