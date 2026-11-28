@@ -374,22 +374,28 @@ def check_step_scale_changes(pack: DataPack) -> List[Event]:
                 day_start = d_res.index[best_k]
                 search_start = day_start - pd.Timedelta(days=1)
                 search_end = day_start + pd.Timedelta(days=1)
-                hourly = diff.loc[search_start:search_end].resample("1h").mean().dropna()
+                # Locate changepoint directly at 10-minute resolution
+                sub_10m = diff.loc[search_start:search_end].dropna()
 
                 best_step_ts = day_start
-                if len(hourly) >= 10:
-                    yh = hourly.values
-                    min_h_loss, best_hk = float("inf"), None
-                    for hk in range(2, len(yh) - 2):
-                        h_loss = np.sum(np.abs(yh[:hk] - np.median(yh[:hk]))) + np.sum(np.abs(yh[hk:] - np.median(yh[hk:])))
-                        if h_loss < min_h_loss:
-                            min_h_loss, best_hk = h_loss, hk
-                    if best_hk is not None:
-                        best_step_ts = hourly.index[best_hk]
+                if len(sub_10m) >= 20:
+                    y10 = sub_10m.values
+                    min_10_loss, best_10k = float("inf"), None
+                    for k10 in range(5, len(y10) - 5):
+                        loss10 = np.sum(np.abs(y10[:k10] - np.median(y10[:k10]))) + np.sum(np.abs(y10[k10:] - np.median(y10[k10:])))
+                        if loss10 < min_10_loss:
+                            min_10_loss, best_10k = loss10, k10
+                    if best_10k is not None:
+                        best_step_ts = sub_10m.index[best_10k]
 
                 df_s = pack.data[s]
                 last_ts = df_s["timestamp_utc"].iloc[-1]
                 start_ts_str = best_step_ts.strftime("%Y-%m-%d %H:%M")
+
+                # Recompute exact delta offset from the 10-minute series after best_step_ts
+                m_pre = float(np.median(diff.loc[:best_step_ts].dropna()))
+                m_post = float(np.median(diff.loc[best_step_ts:].dropna()))
+                delta_recomputed = m_post - m_pre
 
                 events.append(Event(
                     station_id=s,
@@ -398,7 +404,7 @@ def check_step_scale_changes(pack: DataPack) -> List[Event]:
                     end_utc=str(last_ts),
                     issue="step change",
                     action="correct",
-                    note=f"Persistent {ch} step of {delta:+.2f} relative to peers (SNR {snr:.1f}); subtract {delta:+.2f} from {ch} from {start_ts_str} to {last_ts}.",
+                    note=f"Persistent {ch} step of {delta_recomputed:+.2f} relative to peers (SNR {snr:.1f}); subtract {delta_recomputed:+.2f} from {ch} from {start_ts_str} to {last_ts}.",
                     check_name="step_change"
                 ))
 
@@ -450,23 +456,29 @@ def check_step_scale_changes(pack: DataPack) -> List[Event]:
                 day_start = d_res.index[best_k]
                 search_start = day_start - pd.Timedelta(days=1)
                 search_end = day_start + pd.Timedelta(days=1)
-                hourly = log_r.loc[search_start:search_end].resample("1h").median().dropna()
+                # Locate changepoint directly at 10-minute resolution
+                sub_w_10m = log_r.loc[search_start:search_end].dropna()
 
                 best_step_ts = day_start
-                if len(hourly) >= 10:
-                    yh = hourly.values
-                    min_h_loss, best_hk = float("inf"), None
-                    for hk in range(2, len(yh) - 2):
-                        h_loss = np.sum(np.abs(yh[:hk] - np.median(yh[:hk]))) + np.sum(np.abs(yh[hk:] - np.median(yh[hk:])))
-                        if h_loss < min_h_loss:
-                            min_h_loss, best_hk = h_loss, hk
-                    if best_hk is not None:
-                        best_step_ts = hourly.index[best_hk]
+                if len(sub_w_10m) >= 20:
+                    yw10 = sub_w_10m.values
+                    min_w_loss, best_wk = float("inf"), None
+                    for kw in range(5, len(yw10) - 5):
+                        loss_w = np.sum(np.abs(yw10[:kw] - np.median(yw10[:kw]))) + np.sum(np.abs(yw10[kw:] - np.median(yw10[kw:])))
+                        if loss_w < min_w_loss:
+                            min_w_loss, best_wk = loss_w, kw
+                    if best_wk is not None:
+                        best_step_ts = sub_w_10m.index[best_wk]
 
                 df_s = pack.data[s]
                 last_ts = df_s["timestamp_utc"].iloc[-1]
                 start_ts_str = best_step_ts.strftime("%Y-%m-%d %H:%M")
-                mult_factor = 1.0 / scale
+
+                # Recompute exact scale factor from 10-minute series before vs after changepoint
+                log_pre = float(np.median(log_r.loc[:best_step_ts].dropna()))
+                log_post = float(np.median(log_r.loc[best_step_ts:].dropna()))
+                scale_recomputed = float(np.exp(log_post) / np.exp(log_pre))
+                mult_factor = 1.0 / scale_recomputed
 
                 events.append(Event(
                     station_id=s,
@@ -475,7 +487,7 @@ def check_step_scale_changes(pack: DataPack) -> List[Event]:
                     end_utc=str(last_ts),
                     issue="scale change",
                     action="correct",
-                    note=f"Persistent wind speed scale drop by factor of {scale:.2f} relative to peers; multiply wind_kmh by {mult_factor:.2f} from {start_ts_str} to {last_ts}.",
+                    note=f"Persistent wind speed scale drop by factor of {scale_recomputed:.2f} relative to peers; multiply wind_kmh by {mult_factor:.2f} from {start_ts_str} to {last_ts}.",
                     check_name="scale_change"
                 ))
 
