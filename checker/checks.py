@@ -771,7 +771,9 @@ def check_solar_noon(pack: DataPack) -> List[Event]:
 
 def check_maintenance_log(pack: DataPack, events: List[Event]) -> List[Event]:
     """Check 8: Maintenance log.
-    Attach the note text to flags of that station within +-3 days.
+    Attach a note only if it is the same station and its date is within the flag window +-1 day.
+    Never attach to metadata or whole-period flags.
+    Never attach notes that say nothing to report (routine, all good).
     NEVER create a flag from a note alone.
     """
     if not pack.maintenance:
@@ -792,11 +794,17 @@ def check_maintenance_log(pack: DataPack, events: List[Event]) -> List[Event]:
         "sim": ["all"],
         "website": ["all"],
         "twice": ["all"],
-        "shield": ["temp_c", "rh_pct"],
-        "spider": ["temp_c", "rh_pct"],
-        "snow": ["temp_c", "ghi_wm2"],
-        "solar": ["ghi_wm2"],
     }
+
+    skip_phrases = [
+        "nothing to report",
+        "all good",
+        "routine check",
+        "routine inspection",
+        "snowed in",
+        "repainted",
+        "painted the fence",
+    ]
 
     for ev in events:
         if not ev.station_id or ev.channel == "metadata":
@@ -807,17 +815,29 @@ def check_maintenance_log(pack: DataPack, events: List[Event]) -> List[Event]:
         if pd.isna(ev_start) or pd.isna(ev_end):
             continue
 
-        # Window: +-3 days from event interval
-        win_start = (ev_start - pd.Timedelta(days=3)).date()
-        win_end = (ev_end + pd.Timedelta(days=3)).date()
+        # Check if whole-period flag (spanning >= 80% of total station data period)
+        df_s = pack.data.get(ev.station_id)
+        if df_s is not None and not df_s.empty:
+            total_dur = (df_s["ts"].iloc[-1] - df_s["ts"].iloc[0]).total_seconds()
+            ev_dur = (ev_end - ev_start).total_seconds()
+            if total_dur > 0 and ev_dur >= 0.8 * total_dur:
+                continue
+
+        # Window: +-1 day from flag window
+        win_start = (ev_start - pd.Timedelta(days=1)).date()
+        win_end = (ev_end + pd.Timedelta(days=1)).date()
 
         matched_texts = []
         for m in pack.maintenance:
             if m.station_id == ev.station_id:
+                text_lower = m.text.lower()
+                # Skip routine / nothing to report notes
+                if any(sp in text_lower for sp in skip_phrases):
+                    continue
+
                 m_date = pd.to_datetime(m.date).date()
                 if win_start <= m_date <= win_end:
                     # Check channel relevance
-                    text_lower = m.text.lower()
                     relevant = False
                     for kw, chans in channel_keywords.items():
                         if kw in text_lower and ev.channel in chans:
