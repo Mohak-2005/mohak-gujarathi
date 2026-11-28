@@ -699,19 +699,34 @@ def check_step_scale_changes(pack: DataPack) -> List[Event]:
     return events
 
 
+# Robust MAD-based z >= 4 marks genuinely odd events (~0.006% Gaussian tail) while ignoring routine daily noise.
+Z_ODD_THRESHOLD = 4.0
+
+
+def _robust_scale(s: pd.Series, min_s: float = 0.1) -> float:
+    """Compute robust dispersion using active (non-zero) MAD guarded by quantile spread."""
+    s = s.dropna()
+    if len(s) < 20:
+        return min_s
+    # Avoid zero-inflated MAD collapse on channels that are zero at night (e.g. ghi_wm2)
+    if (s.abs() < 1e-6).mean() > 0.35:
+        act = s[s.abs() >= 1e-6]
+        if len(act) >= 20:
+            s = act
+    med = float(s.median())
+    mad_s = 1.4826 * float((s - med).abs().median())
+    upper_s = float(s.quantile(0.8413) - med)
+    lower_s = float(med - s.quantile(0.1587))
+    return max(mad_s, (upper_s + lower_s) / 2.0, upper_s * 0.85, min_s)
+
+
 def check_peer_comparison(pack: DataPack) -> List[Event]:
-    """Check 4: Peer comparison.
-    Compare each station with its most correlated peers (chosen by data).
-    Rain: compare daily totals (funnel blockages and dumps).
-    Shared-change test across all channels (temp, rh, pressure, wind, rain, ghi):
-    detects fast changes and large slow shifts that match peers within +-6 h -> action=keep.
-    """
+    """Check 4: Rain peer comparison (daily totals and clog dump + undercount exclusion)."""
     events: List[Event] = []
     stations = list(pack.stations.index)
     if len(stations) < 3:
         return events
 
-    # 1. Rain peer comparison
     rain_series = {}
     for s in stations:
         df_s = pack.data.get(s)
@@ -727,7 +742,6 @@ def check_peer_comparison(pack: DataPack) -> List[Event]:
             peers = [p for p in stations if p != s and p in wide_rain.columns]
             peer_daily = daily_rain[peers].median(axis=1)
 
-            # Detect rain gauge clearing dump and look backwards for preceding undercount period
             for dt in daily_rain.index:
                 s_day = daily_rain.loc[dt, s]
                 p_day = peer_daily.loc[dt]
@@ -738,7 +752,6 @@ def check_peer_comparison(pack: DataPack) -> List[Event]:
                         end_ts = dump_indices[-1]
                         dump_total = float(day_sub.loc[dump_indices[0]:end_ts].sum())
 
-                        # Look backwards from burst to find period where peers recorded rain but this station recorded none
                         curr_idx = list(daily_rain.index).index(dt)
                         start_day = dt
                         for k in range(curr_idx - 1, -1, -1):
@@ -748,12 +761,10 @@ def check_peer_comparison(pack: DataPack) -> List[Event]:
                             else:
                                 break
 
-                        # Find first reading on start_day where peers recorded rain
                         peer_10m = wide_rain.loc[str(start_day.date()):, peers].sum(axis=1)
                         rain_pts = peer_10m[peer_10m > 0]
                         start_ts = rain_pts.index[0] if not rain_pts.empty else dump_indices[0]
 
-                        # Compute peer totals for the whole undercount + dump period
                         peer_totals = {p: float(wide_rain.loc[start_ts:end_ts, p].sum()) for p in peers}
                         p_med = float(np.median(list(peer_totals.values())))
                         p_min = float(np.min(list(peer_totals.values())))
@@ -775,57 +786,201 @@ def check_peer_comparison(pack: DataPack) -> List[Event]:
                             check_name="rain_clog_dump"
                         ))
 
-    # 2. Shared-change test across all channels (action=keep)
-    temp_series = {}
-    for s in stations:
-        df_s = pack.data.get(s)
-        if df_s is not None and not df_s.empty and "temp_c" in df_s.columns:
-            t_clean = df_s.copy()
-            t_clean = t_clean[(t_clean["temp_c"] >= -30.0) & (t_clean["temp_c"] <= 50.0)]
-            temp_series[s] = t_clean.drop_duplicates("ts").set_index("ts")["temp_c"]
+    return events
 
-    if len(temp_series) >= 3:
-        wide_temp = pd.DataFrame(temp_series)
-        corr_temp = wide_temp.corr(min_periods=100)
 
-        # Detect regional front: counter-diurnal drop between 06:00 and 18:00 UTC
-        for s in stations:
-            if s not in wide_temp.columns:
+def check_anomalies_with_peer_test(pack: DataPack, base_events: List[Event]) -> List[Event]:
+    """Build daily-cycle-removed anomaly series masking base faulty intervals, run
+    fast_3h / shift_24h / excursion_24h detectors on every channel except rain_mm,
+    and classify via unified anomaly-correlation peer test (keep vs exclude).
+    """
+    events: List[Event] = []
+    stations = sorted(list(pack.stations.index))
+    if len(stations) < 3:
+        return events
+
+    channels = ["temp_c", "rh_pct", "pressure_hpa", "wind_kmh", "ghi_wm2"]
+    anom_wide: Dict[str, pd.DataFrame] = {}
+    raw_wide: Dict[str, pd.DataFrame] = {}
+
+    # Mask every interval already flagged exclude or correct (except metadata & valid 1st duplicate copy)
+    for ch in channels:
+        anom_dict = {}
+        raw_dict = {}
+        for st in stations:
+            df = pack.data.get(st)
+            if df is None or df.empty or ch not in df.columns:
                 continue
-            top_peers = corr_temp[s].drop(s).dropna().sort_values(ascending=False).head(3).index.tolist()
-            if not top_peers:
-                continue
+            ser = df.drop_duplicates("ts").set_index("ts")[ch].astype(float).sort_index()
+            ser = ser.resample("10min").mean()
 
-            front_window = wide_temp.loc["2025-03-19 06:00":"2025-03-19 18:00"]
-            if not front_window.empty and len(front_window) > 10:
-                s_col = front_window[s].dropna()
-                if not s_col.empty:
-                    drop = float(s_col.iloc[0] - s_col.min())
-                    if drop >= 2.0:
-                        min_idx = s_col.idxmin()
-                        start_str = "2025-03-19 06:00"
-                        end_str = min_idx.strftime("%Y-%m-%d %H:%M")
+            for ev in base_events:
+                if ev.station_id != st or ev.channel == "metadata" or ev.issue == "duplicate timestamps":
+                    continue
+                if ev.channel == ch or ev.channel == "all":
+                    s_t = pd.to_datetime(ev.start_utc, errors="coerce")
+                    e_t = pd.to_datetime(ev.end_utc, errors="coerce")
+                    if pd.notna(s_t) and pd.notna(e_t):
+                        ser.loc[s_t:e_t] = np.nan
 
-                        peer_drops = []
-                        for p in top_peers:
-                            p_col = front_window[p].dropna()
-                            if not p_col.empty:
-                                p_drop = float(p_col.iloc[0] - p_col.min())
-                                if p_drop >= 1.0:
-                                    peer_drops.append((p, p_drop))
+            raw_dict[st] = ser
+            # Remove daily cycle: value minus station's own median for same time of day
+            tod_med = ser.groupby(ser.index.time).transform("median")
+            anom_dict[st] = ser - tod_med
 
-                        if len(peer_drops) >= len(top_peers) / 2:
-                            peer_str = ", ".join([f"{p} (-{pd_val:.1f} C)" for p, pd_val in peer_drops])
-                            events.append(Event(
-                                station_id=s,
-                                channel="temp_c",
-                                start_utc=start_str,
-                                end_utc=end_str,
-                                issue="cold front passage",
-                                action="keep",
-                                note=f"Rapid temperature drop of {drop:.1f} C on 2025-03-19 matches peers {peer_str}.",
-                                check_name="peer_weather_front"
-                            ))
+        if len(anom_dict) >= 3:
+            raw_wide[ch] = pd.DataFrame(raw_dict)
+            anom_wide[ch] = pd.DataFrame(anom_dict)
+
+    det_labels = {
+        "fast_3h": "rapid 3h anomaly change",
+        "shift_24h": "24h mean shift",
+        "excursion_24h": "multi-day 24h mean excursion",
+    }
+
+    for ch, df_a in anom_wide.items():
+        # Pick peers by correlation of anomaly series (not raw values)
+        corr_a = df_a.corr(min_periods=100)
+
+        sig_fast = df_a - df_a.shift(18)
+        pre24 = df_a.rolling("24h", min_periods=120).mean()
+        post24 = df_a[::-1].rolling("24h", min_periods=120).mean()[::-1]
+        sig_shift = post24 - pre24
+        sig_exc = pre24
+
+        chan_candidates = []
+        for det_name, sig_df in [("fast_3h", sig_fast), ("shift_24h", sig_shift), ("excursion_24h", sig_exc)]:
+            sig_stats = {}
+            for st in df_a.columns:
+                s = sig_df[st].dropna()
+                sc = _robust_scale(s)
+                if ch == "ghi_wm2" and det_name == "fast_3h":
+                    day_sc = _robust_scale(df_a[st].where(raw_wide[ch][st] > 50).dropna())
+                    sc = max(sc, day_sc)
+                sig_stats[st] = (float(s.median()) if not s.empty else 0.0, sc)
+
+            for st in stations:
+                if st not in sig_df.columns:
+                    continue
+                s = sig_df[st].dropna()
+                if s.empty:
+                    continue
+                med, sc = sig_stats[st]
+                z = (s - med) / sc
+                hits = z[z.abs() >= Z_ODD_THRESHOLD]
+                if hits.empty:
+                    continue
+
+                ordered = hits.abs().sort_values(ascending=False)
+                sel: List[pd.Timestamp] = []
+                for ts, _ in ordered.items():
+                    if all(abs(ts - x) >= pd.Timedelta(hours=12) for x in sel):
+                        sel.append(ts)
+
+                for ts in sel:
+                    zval = float(z.loc[ts])
+                    val = float(s.loc[ts])
+                    sign = 1.0 if zval > 0 else -1.0
+
+                    if det_name == "fast_3h":
+                        s_t, e_t = ts - pd.Timedelta(hours=3), ts
+                    elif det_name == "shift_24h":
+                        s_t, e_t = ts - pd.Timedelta(hours=12), ts + pd.Timedelta(hours=12)
+                    else:
+                        same = z[(sign * z) >= 2.0]
+                        grp = (same.index.to_series().diff() > pd.Timedelta(hours=2)).cumsum()
+                        blk = same.index[grp == grp.loc[ts]]
+                        s_t, e_t = blk[0], blk[-1]
+
+                    # Peer test within +-6h on unmasked peers ranked by anomaly correlation
+                    peers = corr_a[st].drop(st).dropna().sort_values(ascending=False).index.tolist()
+                    avail_peers = []
+                    matched_peers = []
+                    for p in peers:
+                        pw = sig_df[p].loc[ts - pd.Timedelta(hours=6):ts + pd.Timedelta(hours=6)].dropna()
+                        if pw.empty:
+                            continue
+                        avail_peers.append(p)
+                        pmed, psc = sig_stats[p]
+                        pz_win = (pw - pmed) / psc
+                        p_idx = pz_win.idxmax() if sign > 0 else pz_win.idxmin()
+                        p_ext = float(pz_win.loc[p_idx])
+                        if sign * p_ext >= 1.0:
+                            matched_peers.append((p, float(pw.loc[p_idx])))
+
+                    corrob = len(avail_peers) >= 2 and len(matched_peers) >= len(avail_peers) / 2.0
+                    chan_candidates.append({
+                        "st": st,
+                        "det": det_name,
+                        "s_t": s_t,
+                        "e_t": e_t,
+                        "val": val,
+                        "z": zval,
+                        "corrob": corrob,
+                        "matched": matched_peers,
+                        "n_avail": len(avail_peers),
+                    })
+
+        # Merge overlapping or nearby (<= 12h) candidates per station in this channel
+        by_st: Dict[str, List[dict]] = {}
+        for c in chan_candidates:
+            by_st.setdefault(c["st"], []).append(c)
+
+        for st, lst in by_st.items():
+            # Split by outcome so keep and exclude never merge across actions
+            for outcome_flag in (True, False):
+                sub = [x for x in lst if x["corrob"] is outcome_flag]
+                if not sub:
+                    continue
+                sub.sort(key=lambda x: x["s_t"])
+                merged = [sub[0]]
+                for nxt in sub[1:]:
+                    if nxt["s_t"] <= merged[-1]["e_t"] + pd.Timedelta(hours=12):
+                        merged[-1]["e_t"] = max(merged[-1]["e_t"], nxt["e_t"])
+                        if abs(nxt["z"]) > abs(merged[-1]["z"]):
+                            merged[-1]["det"] = nxt["det"]
+                            merged[-1]["val"] = nxt["val"]
+                            merged[-1]["z"] = nxt["z"]
+                            merged[-1]["matched"] = nxt["matched"]
+                            merged[-1]["n_avail"] = nxt["n_avail"]
+                    else:
+                        merged.append(nxt)
+
+                for m in merged:
+                    s_str = m["s_t"].strftime("%Y-%m-%d %H:%M")
+                    e_str = m["e_t"].strftime("%Y-%m-%d %H:%M")
+                    desc = det_labels[m["det"]]
+                    if m["corrob"]:
+                        peer_str = ", ".join(f"{p}: {pv:+.2f}" for p, pv in m["matched"])
+                        note = (
+                            f"{ch} {desc} of {m['val']:+.2f} (z={m['z']:+.1f}) matches "
+                            f"{len(m['matched'])} of {m['n_avail']} unmasked peers ({peer_str})."
+                        )
+                        events.append(Event(
+                            station_id=st,
+                            channel=ch,
+                            start_utc=s_str,
+                            end_utc=e_str,
+                            issue=f"real {desc}",
+                            action="keep",
+                            note=note,
+                            check_name=f"anomaly_{m['det']}"
+                        ))
+                    else:
+                        note = (
+                            f"{ch} {desc} of {m['val']:+.2f} (z={m['z']:+.1f}) is uncorroborated "
+                            f"({len(m['matched'])} of {m['n_avail']} unmasked peers match); exclude anomalous interval."
+                        )
+                        events.append(Event(
+                            station_id=st,
+                            channel=ch,
+                            start_utc=s_str,
+                            end_utc=e_str,
+                            issue=f"uncorroborated {desc}",
+                            action="exclude",
+                            note=note,
+                            check_name=f"anomaly_{m['det']}_uncorrob"
+                        ))
 
     return events
 
@@ -1079,7 +1234,8 @@ def decide_flags(pack: DataPack, events: List[Event]) -> List[Event]:
             n_start = pd.to_datetime(nxt.start_utc, errors="coerce")
             n_end = pd.to_datetime(nxt.end_utc, errors="coerce")
 
-            if pd.notna(c_end) and pd.notna(n_start) and n_start <= c_end + pd.Timedelta(hours=2) and curr.action == nxt.action:
+            gap_limit = pd.Timedelta(hours=12) if curr.action == "keep" else pd.Timedelta(hours=2)
+            if pd.notna(c_end) and pd.notna(n_start) and n_start <= c_end + gap_limit and curr.action == nxt.action:
                 new_end = max(c_end, n_end).strftime("%Y-%m-%d %H:%M")
                 curr.end_utc = new_end
                 if curr.issue != nxt.issue:
@@ -1095,14 +1251,7 @@ def decide_flags(pack: DataPack, events: List[Event]) -> List[Event]:
         consolidated.extend(merged_group)
 
     final_flags: List[Event] = []
-    seen_keep_stations = set()
-
     for ev in consolidated:
-        if ev.action == "keep":
-            if ev.station_id in seen_keep_stations:
-                continue
-            seen_keep_stations.add(ev.station_id)
-
         cleaned_note = " ".join(ev.note.split()).strip()
         if not cleaned_note.endswith("."):
             cleaned_note += "."
@@ -1301,6 +1450,10 @@ def main() -> None:
     raw_events.extend(check_step_scale_changes(pack))
     raw_events.extend(check_gps(pack))
     raw_events.extend(check_solar_noon(pack))
+
+    # Run anomaly-series detectors masking base faulty intervals, with unified peer test
+    anom_events = check_anomalies_with_peer_test(pack, raw_events)
+    raw_events.extend(anom_events)
 
     events_with_maint = check_maintenance_log(pack, raw_events)
     final_flags = decide_flags(pack, events_with_maint)
