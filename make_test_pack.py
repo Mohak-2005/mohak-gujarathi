@@ -1,5 +1,5 @@
 """Synthetic test pack generator for weather station data pack checker.
-Usage: python tools/make_test_pack.py <source_pack> <dest_pack>
+Usage: python make_test_pack.py <source_pack> <dest_pack>
 Copies pack, renames stations, shifts dates, changes station count,
 injects 1 stuck run, 1 spike, 1 clock shift (with matching GPS offset), 1 gap,
 and deletes the maintenance log.
@@ -82,7 +82,7 @@ def make_test_pack(src_pack: str, dst_pack: str, shift_days: int = 40) -> None:
 
         # INJECTIONS:
         # STN01: Clean station! (Zero faults injected)
-        
+
         # STN02: One stuck run on temp_c (50 consecutive identical non-zero readings, 8.3 h)
         if st_name == "STN02":
             stuck_idx_start = 500
@@ -137,6 +137,6 @@ def make_test_pack(src_pack: str, dst_pack: str, shift_days: int = 40) -> None:
 
 if __name__ == "__main__":
     if len(sys.argv) < 3:
-        print("Usage: python tools/make_test_pack.py <source_pack> <dest_pack>", file=sys.stderr)
+        print("Usage: python make_test_pack.py <source_pack> <dest_pack>", file=sys.stderr)
         sys.exit(1)
     make_test_pack(sys.argv[1], sys.argv[2])

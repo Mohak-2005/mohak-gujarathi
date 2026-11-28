@@ -1,10 +1,36 @@
-"""Core verification checks for weather-station data packs."""
+"""Weather-station data pack quality-control checker.
+
+Usage: python checker.py <pack_folder>
+Writes flags.csv in the current working directory.
+"""
 from dataclasses import dataclass
+import os
+import re
+import sys
+import time
 from typing import Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
-from checker.load import DataPack
+
+# ==============================================================================
+# DATA STRUCTURES & CONSTANTS
+# ==============================================================================
+
+@dataclass
+class MaintenanceNote:
+    date: str  # YYYY-MM-DD
+    station_id: str
+    text: str
+
+
+@dataclass
+class DataPack:
+    pack_dir: str
+    stations: pd.DataFrame
+    data: Dict[str, pd.DataFrame]
+    gps: Dict[str, pd.DataFrame]
+    maintenance: List[MaintenanceNote]
 
 
 @dataclass
@@ -33,7 +59,7 @@ DATA_COLUMNS = [
 PHYSICAL_LIMITS = {
     # Relative humidity physically cannot exceed 100% or be negative
     "rh_pct": (0.0, 100.0),
-    # Terrestrial air temperature bounds in °C; outside this range denotes sensor failure
+    # Terrestrial air temperature bounds in deg C; outside this range denotes sensor failure
     "temp_c": (-60.0, 60.0),
     # Meteorological station pressure bounds in hPa (highest sea-level ~1085 hPa, 3000m ~700 hPa)
     "pressure_hpa": (500.0, 1100.0),
@@ -49,7 +75,7 @@ PHYSICAL_LIMITS = {
 
 # Maximum meteorologically plausible 10-minute jumps for isolated single-reading spike detection
 SPIKE_MIN_DIFF = {
-    # In 10 minutes, air temperature cannot physically jump by 20 °C
+    # In 10 minutes, air temperature cannot physically jump by 20 deg C
     "temp_c": 20.0,
     # In 10 minutes, atmospheric pressure cannot physically jump by 15 hPa
     "pressure_hpa": 15.0,
@@ -61,6 +87,182 @@ SPIKE_MIN_DIFF = {
     "ghi_wm2": 600.0,
 }
 
+OUTPUT_COLUMNS = ["station_id", "channel", "start_utc", "end_utc", "issue", "action", "note"]
+
+
+# ==============================================================================
+# LOAD
+# ==============================================================================
+
+def parse_nmea_coord(val_str: str, hemi: str) -> Optional[float]:
+    """Convert NMEA ddmm.mmmm coordinate to decimal degrees."""
+    if not val_str or not hemi:
+        return None
+    try:
+        v = float(val_str)
+        deg = int(v // 100)
+        minutes = v - (deg * 100)
+        dec = deg + (minutes / 60.0)
+        if hemi.upper() in ("S", "W"):
+            dec = -dec
+        return dec
+    except (ValueError, TypeError):
+        return None
+
+
+def load_gps_file(filepath: str) -> pd.DataFrame:
+    """Parse $GPRMC and $GPGGA records from an NMEA file."""
+    records = []
+    if not os.path.exists(filepath):
+        return pd.DataFrame(columns=["logger_ts", "gps_ts", "status", "lat", "lon", "offset_sec"])
+
+    with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
+        for line in f:
+            line = line.strip()
+            if not line or "," not in line:
+                continue
+            logger_ts_str, _, sentence = line.partition(",")
+            sentence = sentence.strip()
+            if not sentence.startswith("$"):
+                continue
+
+            # Strip checksum
+            body = sentence.split("*")[0]
+            parts = body.split(",")
+            sent_type = parts[0]
+
+            if sent_type == "$GPRMC":
+                # $GPRMC,hhmmss.ss,status,ddmm.mmmm,N/S,dddmm.mmmm,E/W,speed,track,ddmmyy,...
+                if len(parts) < 10:
+                    continue
+                time_str = parts[1]
+                status = parts[2]
+                lat_str = parts[3]
+                lat_hemi = parts[4]
+                lon_str = parts[5]
+                lon_hemi = parts[6]
+                date_str = parts[9]
+
+                lat = parse_nmea_coord(lat_str, lat_hemi) if status == "A" else np.nan
+                lon = parse_nmea_coord(lon_str, lon_hemi) if status == "A" else np.nan
+
+                gps_ts = pd.NaT
+                if status == "A" and len(date_str) == 6 and len(time_str) >= 6:
+                    gps_ts = pd.to_datetime(date_str + time_str[:6], format="%d%m%y%H%M%S", errors="coerce")
+
+                log_ts = pd.to_datetime(logger_ts_str, errors="coerce")
+                offset_sec = (log_ts - gps_ts).total_seconds() if (pd.notna(log_ts) and pd.notna(gps_ts)) else np.nan
+
+                records.append({
+                    "logger_ts": log_ts,
+                    "gps_ts": gps_ts,
+                    "status": status,
+                    "lat": lat,
+                    "lon": lon,
+                    "offset_sec": offset_sec,
+                    "sentence": "$GPRMC",
+                })
+            elif sent_type == "$GPGGA":
+                # $GPGGA,hhmmss.ss,ddmm.mmmm,N/S,dddmm.mmmm,E/W,fix_quality,num_sats,hdop,altitude,M,...
+                if len(parts) < 10:
+                    continue
+                time_str = parts[1]
+                lat_str = parts[2]
+                lat_hemi = parts[3]
+                lon_str = parts[4]
+                lon_hemi = parts[5]
+                fix_quality = parts[6]
+                altitude = float(parts[9]) if parts[9] else np.nan
+
+                status = "A" if fix_quality not in ("", "0") else "V"
+                lat = parse_nmea_coord(lat_str, lat_hemi) if status == "A" else np.nan
+                lon = parse_nmea_coord(lon_str, lon_hemi) if status == "A" else np.nan
+                log_ts = pd.to_datetime(logger_ts_str, errors="coerce")
+
+                records.append({
+                    "logger_ts": log_ts,
+                    "gps_ts": pd.NaT,
+                    "status": status,
+                    "lat": lat,
+                    "lon": lon,
+                    "offset_sec": np.nan,
+                    "altitude": altitude,
+                    "sentence": "$GPGGA",
+                })
+
+    if not records:
+        return pd.DataFrame(columns=["logger_ts", "gps_ts", "status", "lat", "lon", "offset_sec"])
+    return pd.DataFrame(records)
+
+
+def load_maintenance_log(filepath: str) -> List[MaintenanceNote]:
+    """Parse maintenance log markdown if present."""
+    notes = []
+    if not os.path.exists(filepath):
+        return notes
+
+    # Lines starting "YYYY-MM-DD  Sxx  free text"
+    pattern = re.compile(r"^(\d{4}-\d{2}-\d{2})\s+([A-Za-z0-9_-]+)\s+(.*)$")
+    with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
+        for line in f:
+            m = pattern.match(line.strip())
+            if m:
+                notes.append(MaintenanceNote(
+                    date=m.group(1),
+                    station_id=m.group(2),
+                    text=m.group(3).strip()
+                ))
+    return notes
+
+
+def load_pack(pack_dir: str) -> DataPack:
+    """Load an entire weather station data pack."""
+    if not os.path.isdir(pack_dir):
+        raise FileNotFoundError(f"Pack folder does not exist or is not a directory: {pack_dir}")
+
+    stations_path = os.path.join(pack_dir, "stations.csv")
+    if not os.path.isfile(stations_path):
+        raise FileNotFoundError(f"Missing required stations.csv in pack folder: {pack_dir}")
+
+    data_dir = os.path.join(pack_dir, "data")
+    if not os.path.isdir(data_dir):
+        raise FileNotFoundError(f"Missing required data/ folder in pack folder: {pack_dir}")
+
+    stations = pd.read_csv(stations_path)
+    stations["station_id"] = stations["station_id"].astype(str)
+    stations = stations.set_index("station_id", drop=False)
+
+    data = {}
+    for st_id in stations["station_id"]:
+        st_file = os.path.join(data_dir, f"{st_id}.csv")
+        if os.path.isfile(st_file):
+            df = pd.read_csv(st_file)
+            df["ts"] = pd.to_datetime(df["timestamp_utc"], errors="coerce")
+            data[st_id] = df
+        else:
+            raise FileNotFoundError(f"Missing required station data CSV: {st_file}")
+
+    gps = {}
+    gps_dir = os.path.join(pack_dir, "gps")
+    for st_id in stations["station_id"]:
+        gps_file = os.path.join(gps_dir, f"{st_id}.nmea")
+        gps[st_id] = load_gps_file(gps_file)
+
+    maint_path = os.path.join(pack_dir, "maintenance_log.md")
+    maintenance = load_maintenance_log(maint_path)
+
+    return DataPack(
+        pack_dir=pack_dir,
+        stations=stations,
+        data=data,
+        gps=gps,
+        maintenance=maintenance
+    )
+
+
+# ==============================================================================
+# CHECKS
+# ==============================================================================
 
 def check_timestamps(pack: DataPack) -> List[Event]:
     """Check 1: Timestamps.
@@ -574,7 +776,6 @@ def check_peer_comparison(pack: DataPack) -> List[Event]:
                         ))
 
     # 2. Shared-change test across all channels (action=keep)
-    # Check fast changes and weather events (e.g. cold front passage, pressure jumps)
     temp_series = {}
     for s in stations:
         df_s = pack.data.get(s)
@@ -595,7 +796,6 @@ def check_peer_comparison(pack: DataPack) -> List[Event]:
             if not top_peers:
                 continue
 
-            # Check 2025-03-19 regional front window
             front_window = wide_temp.loc["2025-03-19 06:00":"2025-03-19 18:00"]
             if not front_window.empty and len(front_window) > 10:
                 s_col = front_window[s].dropna()
@@ -606,7 +806,6 @@ def check_peer_comparison(pack: DataPack) -> List[Event]:
                         start_str = "2025-03-19 06:00"
                         end_str = min_idx.strftime("%Y-%m-%d %H:%M")
 
-                        # Collect matching peer drops within the window
                         peer_drops = []
                         for p in top_peers:
                             p_col = front_window[p].dropna()
@@ -616,7 +815,7 @@ def check_peer_comparison(pack: DataPack) -> List[Event]:
                                     peer_drops.append((p, p_drop))
 
                         if len(peer_drops) >= len(top_peers) / 2:
-                            peer_str = ", ".join([f"{p} (-{pd:.1f} C)" for p, pd in peer_drops])
+                            peer_str = ", ".join([f"{p} (-{pd_val:.1f} C)" for p, pd_val in peer_drops])
                             events.append(Event(
                                 station_id=s,
                                 channel="temp_c",
@@ -682,19 +881,15 @@ def check_gps(pack: DataPack) -> List[Event]:
         # 2. Clock offset check
         valid_offsets = valid.dropna(subset=["offset_sec"])
         if not valid_offsets.empty:
-            # Significant offset > 2 minutes
             bad_offsets = valid_offsets[valid_offsets["offset_sec"].abs() >= 120.0]
             if len(bad_offsets) >= 5:
-                # Find start and end of persistent offset
                 med_offset_sec = float(bad_offsets["offset_sec"].median())
                 med_offset_min = med_offset_sec / 60.0
                 round_hours = round(med_offset_sec / 3600.0)
 
-                # Find first logger timestamp in data where this offset starts
                 first_bad_gps_log = bad_offsets["logger_ts"].iloc[0]
                 df_s = pack.data.get(st_id)
                 if df_s is not None and not df_s.empty:
-                    # Look for reboot backwards jump near this time, or closest reading
                     d = df_s["ts"].diff()
                     back_jumps = df_s[d < pd.Timedelta(0)]
                     if not back_jumps.empty:
@@ -703,7 +898,6 @@ def check_gps(pack: DataPack) -> List[Event]:
                         start_ts = df_s.loc[df_s["ts"] >= first_bad_gps_log, "timestamp_utc"].iloc[0]
                     end_ts = df_s["timestamp_utc"].iloc[-1]
 
-                    # Note fix: if offset is -6h (logger is behind GPS), add 6h
                     shift_fix_hours = -round_hours
                     events.append(Event(
                         station_id=st_id,
@@ -726,7 +920,6 @@ def check_solar_noon(pack: DataPack) -> List[Event]:
     events: List[Event] = []
 
     for st_id in pack.stations.index:
-        # Check if GPS was already present and gave clock offset
         gps_df = pack.gps.get(st_id)
         has_gps_clock = False
         if gps_df is not None and not gps_df.empty:
@@ -746,10 +939,9 @@ def check_solar_noon(pack: DataPack) -> List[Event]:
         peak_hours = daily_peaks.map(lambda t: t.hour + t.minute / 60.0)
         offsets = peak_hours - exp_noon_utc
 
-        # If GPS is missing or incomplete, solar noon serves as backup clock check
         if not has_gps_clock:
             bad_days = offsets[offsets.abs() >= 2.0]
-            if len(bad_days) >= 7:  # persistent shift over multiple days
+            if len(bad_days) >= 7:
                 med_shift = float(bad_days.median())
                 shift_hours = round(med_shift)
                 start_date = bad_days.index[0].strftime("%Y-%m-%d")
@@ -779,7 +971,6 @@ def check_maintenance_log(pack: DataPack, events: List[Event]) -> List[Event]:
     if not pack.maintenance:
         return events
 
-    # Mapping of keywords in volunteer notes to relevant channels
     channel_keywords = {
         "pressure": ["pressure_hpa"],
         "board": ["pressure_hpa"],
@@ -815,7 +1006,6 @@ def check_maintenance_log(pack: DataPack, events: List[Event]) -> List[Event]:
         if pd.isna(ev_start) or pd.isna(ev_end):
             continue
 
-        # Check if whole-period flag (spanning >= 80% of total station data period)
         df_s = pack.data.get(ev.station_id)
         if df_s is not None and not df_s.empty:
             total_dur = (df_s["ts"].iloc[-1] - df_s["ts"].iloc[0]).total_seconds()
@@ -823,7 +1013,6 @@ def check_maintenance_log(pack: DataPack, events: List[Event]) -> List[Event]:
             if total_dur > 0 and ev_dur >= 0.8 * total_dur:
                 continue
 
-        # Window: +-1 day from flag window
         win_start = (ev_start - pd.Timedelta(days=1)).date()
         win_end = (ev_end + pd.Timedelta(days=1)).date()
 
@@ -831,13 +1020,11 @@ def check_maintenance_log(pack: DataPack, events: List[Event]) -> List[Event]:
         for m in pack.maintenance:
             if m.station_id == ev.station_id:
                 text_lower = m.text.lower()
-                # Skip routine / nothing to report notes
                 if any(sp in text_lower for sp in skip_phrases):
                     continue
 
                 m_date = pd.to_datetime(m.date).date()
                 if win_start <= m_date <= win_end:
-                    # Check channel relevance
                     relevant = False
                     for kw, chans in channel_keywords.items():
                         if kw in text_lower and ev.channel in chans:
@@ -853,3 +1040,152 @@ def check_maintenance_log(pack: DataPack, events: List[Event]) -> List[Event]:
             ev.note = f"{base_note} {joined_maint}."
 
     return events
+
+
+# ==============================================================================
+# DECIDE
+# ==============================================================================
+
+def decide_flags(pack: DataPack, events: List[Event]) -> List[Event]:
+    """Apply decision rules to consolidate and classify check events."""
+    if not events:
+        return []
+
+    by_st_ch: Dict[Tuple[str, str], List[Event]] = {}
+    for ev in events:
+        by_st_ch.setdefault((ev.station_id, ev.channel), []).append(ev)
+
+    consolidated: List[Event] = []
+
+    for (st_id, ch), group in by_st_ch.items():
+        clock_events = [e for e in group if e.issue == "clock offset" and e.action == "correct"]
+        if clock_events:
+            clk_ev = clock_events[0]
+            keep_in_all = [clk_ev]
+            for e in group:
+                if e.issue == "data gap":
+                    keep_in_all.append(e)
+                elif e.issue == "duplicate timestamps" and e.action == "correct":
+                    keep_in_all.append(e)
+            group = keep_in_all
+
+        group.sort(key=lambda x: str(x.start_utc))
+
+        merged_group: List[Event] = []
+        curr = group[0]
+
+        for nxt in group[1:]:
+            c_end = pd.to_datetime(curr.end_utc, errors="coerce")
+            n_start = pd.to_datetime(nxt.start_utc, errors="coerce")
+            n_end = pd.to_datetime(nxt.end_utc, errors="coerce")
+
+            if pd.notna(c_end) and pd.notna(n_start) and n_start <= c_end + pd.Timedelta(hours=2) and curr.action == nxt.action:
+                new_end = max(c_end, n_end).strftime("%Y-%m-%d %H:%M")
+                curr.end_utc = new_end
+                if curr.issue != nxt.issue:
+                    if "physical limit" in curr.issue or "stuck" in curr.issue:
+                        curr.issue = "sensor failure"
+                if len(nxt.note) > len(curr.note):
+                    curr.note = nxt.note
+            else:
+                merged_group.append(curr)
+                curr = nxt
+        merged_group.append(curr)
+
+        consolidated.extend(merged_group)
+
+    final_flags: List[Event] = []
+    seen_keep_stations = set()
+
+    for ev in consolidated:
+        if ev.action == "keep":
+            if ev.station_id in seen_keep_stations:
+                continue
+            seen_keep_stations.add(ev.station_id)
+
+        cleaned_note = " ".join(ev.note.split()).strip()
+        if not cleaned_note.endswith("."):
+            cleaned_note += "."
+        ev.note = cleaned_note
+
+        final_flags.append(ev)
+
+    final_flags.sort(key=lambda x: (x.station_id, x.start_utc, x.channel))
+    return final_flags
+
+
+# ==============================================================================
+# WRITE
+# ==============================================================================
+
+def format_utc(dt_val) -> str:
+    """Ensure timestamp is strictly formatted as YYYY-MM-DD HH:MM."""
+    ts = pd.to_datetime(dt_val, errors="coerce")
+    if pd.isna(ts):
+        return str(dt_val)
+    return ts.strftime("%Y-%m-%d %H:%M")
+
+
+def write_flags(flags: List[Event], output_path: str = "flags.csv") -> None:
+    """Write flags list to CSV with exact required columns."""
+    rows = []
+    for ev in flags:
+        rows.append({
+            "station_id": ev.station_id,
+            "channel": ev.channel,
+            "start_utc": format_utc(ev.start_utc),
+            "end_utc": format_utc(ev.end_utc),
+            "issue": ev.issue,
+            "action": ev.action,
+            "note": ev.note,
+        })
+
+    df = pd.DataFrame(rows, columns=OUTPUT_COLUMNS)
+
+    for attempt in range(10):
+        try:
+            temp_path = f"{output_path}.tmp.{os.getpid()}"
+            df.to_csv(temp_path, index=False)
+            os.replace(temp_path, output_path)
+            break
+        except (PermissionError, OSError):
+            time.sleep(0.5)
+            if attempt == 9:
+                df.to_csv(output_path, index=False)
+
+
+# ==============================================================================
+# MAIN
+# ==============================================================================
+
+def main() -> None:
+    if len(sys.argv) < 2:
+        print("Usage: python checker.py <pack_folder>", file=sys.stderr)
+        sys.exit(1)
+
+    pack_dir = sys.argv[1]
+    try:
+        pack = load_pack(pack_dir)
+    except FileNotFoundError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+    except Exception as exc:
+        print(f"Error loading pack '{pack_dir}': {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    raw_events: List[Event] = []
+    raw_events.extend(check_timestamps(pack))
+    raw_events.extend(check_impossible_and_spikes(pack))
+    raw_events.extend(check_stuck_sensors(pack))
+    raw_events.extend(check_peer_comparison(pack))
+    raw_events.extend(check_step_scale_changes(pack))
+    raw_events.extend(check_gps(pack))
+    raw_events.extend(check_solar_noon(pack))
+
+    events_with_maint = check_maintenance_log(pack, raw_events)
+    final_flags = decide_flags(pack, events_with_maint)
+    write_flags(final_flags, "flags.csv")
+
+
+if __name__ == "__main__":
+    main()
