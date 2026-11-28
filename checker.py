@@ -186,7 +186,7 @@ def _find_best_l1_split(y: np.ndarray, min_seg: int) -> Optional[int]:
 def _locate_changepoint_10m(
     series: pd.Series, coarse_agg: str = "median"
 ) -> Optional[Tuple[pd.Timestamp, float, float, float]]:
-    """Find coarse 12h split and refine to 10-min index within +-12h; return (split_ts, snr, pre_med, post_med)."""
+    """Find coarse 12h split, refine on a 30-min rolling median within +-12h, and walk back if 30+ min before start_utc already shifted."""
     resampled = series.resample("12h")
     d_res = (resampled.median() if coarse_agg == "median" else resampled.mean()).dropna()
     if len(d_res) < 24:
@@ -208,9 +208,38 @@ def _locate_changepoint_10m(
     sub_10m = series.loc[coarse_ts - pd.Timedelta(hours=12):coarse_ts + pd.Timedelta(hours=12)].dropna()
     best_step_ts = coarse_ts
     if len(sub_10m) >= 20:
-        best_10k = _find_best_l1_split(sub_10m.values, min_seg=5)
+        roll30 = sub_10m.rolling(3, center=True, min_periods=1).median()
+        best_10k = _find_best_l1_split(roll30.to_numpy(), min_seg=5)
         if best_10k is not None:
             best_step_ts = sub_10m.index[best_10k]
+
+    # Verify the 3 hours prior to start_utc: walk back while >= 30 min immediately before is already at new level
+    while True:
+        pre_s = series.loc[:best_step_ts - pd.Timedelta(minutes=1)].dropna()
+        post_s = series.loc[best_step_ts:].dropna()
+        if pre_s.empty or post_s.empty:
+            break
+        m_pre, m_post = float(np.median(pre_s)), float(np.median(post_s))
+        prior_3h = pre_s.loc[best_step_ts - pd.Timedelta(hours=3):]
+        if len(prior_3h) < 3:
+            break
+        r30_prior = prior_3h.rolling(3, center=True, min_periods=3).median().dropna()
+        if r30_prior.empty:
+            break
+        closer_post = (r30_prior - m_post).abs() < (r30_prior - m_pre).abs()
+        # Require >= 30 min (at least 3 readings at end of prior_3h) already at new level
+        if not closer_post.iloc[-1]:
+            break
+        walk_idx = None
+        for idx in range(len(closer_post) - 1, -1, -1):
+            if closer_post.iloc[idx]:
+                walk_idx = closer_post.index[idx]
+            else:
+                break
+        if walk_idx is not None and walk_idx < best_step_ts:
+            best_step_ts = walk_idx
+        else:
+            break
 
     return best_step_ts, snr, m1, m2
 
