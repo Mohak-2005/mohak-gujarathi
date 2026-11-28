@@ -510,7 +510,7 @@ def check_peer_comparison(pack: DataPack) -> List[Event]:
             peers = [p for p in stations if p != s and p in wide_rain.columns]
             peer_daily = daily_rain[peers].median(axis=1)
 
-            # Detect rain gauge clearing dump
+            # Detect rain gauge clearing dump and look backwards for preceding undercount period
             for dt in daily_rain.index:
                 s_day = daily_rain.loc[dt, s]
                 p_day = peer_daily.loc[dt]
@@ -518,20 +518,43 @@ def check_peer_comparison(pack: DataPack) -> List[Event]:
                     day_sub = wide_rain.loc[str(dt.date()), s]
                     dump_indices = day_sub[day_sub >= 5.0].index
                     if len(dump_indices) > 0:
-                        start_ts = dump_indices[0].strftime("%Y-%m-%d %H:%M")
-                        end_ts = dump_indices[-1].strftime("%Y-%m-%d %H:%M")
-                        dump_total = float(day_sub.loc[dump_indices[0]:dump_indices[-1]].sum())
-                        n_readings = len(day_sub.loc[dump_indices[0]:dump_indices[-1]])
-                        duration_min = n_readings * float(pack.stations.loc[s, "logger_interval_min"])
+                        end_ts = dump_indices[-1]
+                        dump_total = float(day_sub.loc[dump_indices[0]:end_ts].sum())
+
+                        # Look backwards from burst to find period where peers recorded rain but this station recorded none
+                        curr_idx = list(daily_rain.index).index(dt)
+                        start_day = dt
+                        for k in range(curr_idx - 1, -1, -1):
+                            prev_d = daily_rain.index[k]
+                            if peer_daily.loc[prev_d] >= 0.5 and daily_rain.loc[prev_d, s] <= 0.1:
+                                start_day = prev_d
+                            else:
+                                break
+
+                        # Find first reading on start_day where peers recorded rain
+                        peer_10m = wide_rain.loc[str(start_day.date()):, peers].sum(axis=1)
+                        rain_pts = peer_10m[peer_10m > 0]
+                        start_ts = rain_pts.index[0] if not rain_pts.empty else dump_indices[0]
+
+                        # Compute peer totals for the whole undercount + dump period
+                        peer_totals = {p: float(wide_rain.loc[start_ts:end_ts, p].sum()) for p in peers}
+                        p_med = float(np.median(list(peer_totals.values())))
+                        p_min = float(np.min(list(peer_totals.values())))
+                        p_max = float(np.max(list(peer_totals.values())))
+                        top_peers = sorted(peer_totals.items(), key=lambda x: x[1], reverse=True)
+                        p_str = ", ".join([f"{p}: {tot:.1f} mm" for p, tot in top_peers[:3]])
+
+                        start_str = start_ts.strftime("%Y-%m-%d %H:%M")
+                        end_str = end_ts.strftime("%Y-%m-%d %H:%M")
 
                         events.append(Event(
                             station_id=s,
                             channel="rain_mm",
-                            start_utc=start_ts,
-                            end_utc=end_ts,
-                            issue="rain gauge clog dump",
+                            start_utc=start_str,
+                            end_utc=end_str,
+                            issue="rain gauge clog and undercount",
                             action="exclude",
-                            note=f"Trapped water dump of {dump_total:.1f} mm in {duration_min:.0f} min while peers recorded median {p_day:.1f} mm following funnel clog.",
+                            note=f"Rain gauge recorded 0.0 mm while peers recorded rain (median {p_med:.1f} mm, range {p_min:.1f} to {p_max:.1f} mm, top: {p_str}), followed by a {dump_total:.1f} mm trapped water dump; exclude clogged period.",
                             check_name="rain_clog_dump"
                         ))
 
