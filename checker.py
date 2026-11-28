@@ -888,6 +888,103 @@ def check_anomalies_with_peer_test(pack: DataPack, base_events: List[Event]) -> 
     return events
 
 
+def check_single_station_deviations(pack: DataPack, existing_events: List[Event]) -> List[Event]:
+    """Check 4c: Detect transient (>= 1 h) or 24 h shifted excursions (robust z >= 6) in
+    station-minus-peer-median anomaly differences not already flagged by other checks.
+    """
+    events: List[Event] = []
+    stations = sorted(list(pack.stations.index))
+    if len(stations) < 3:
+        return events
+
+    anom_wide = _build_masked_anomalies(pack, existing_events, KEEP_CHANNELS)
+    if not anom_wide:
+        return events
+
+    for ch, df_a in anom_wide.items():
+        ch_med_scale = float(np.median([_robust_scale(df_a[st], 0.1, True) for st in df_a.columns]))
+
+        for st in stations:
+            if st not in df_a.columns:
+                continue
+            peers = [p for p in stations if p != st and p in df_a.columns]
+            if len(peers) < PEER_MIN_COUNT:
+                continue
+
+            peer_med_a = df_a[peers].median(axis=1)
+            diff_a = df_a[st] - peer_med_a
+            s_clean = diff_a.dropna()
+            if s_clean.empty:
+                continue
+
+            d_med = float(s_clean.median())
+            d_sc = max(_robust_scale(diff_a, min_s=0.1, zero_guard=True), 0.35 * ch_med_scale)
+            dz = (diff_a - d_med) / d_sc
+
+            # Collect already-flagged intervals for this station/channel to avoid duplicate excludes
+            already_flagged = [
+                (pd.to_datetime(e.start_utc, errors="coerce"), pd.to_datetime(e.end_utc, errors="coerce"))
+                for e in existing_events
+                if e.station_id == st and e.action != "keep" and e.channel in (ch, "all")
+            ]
+
+            # 1. Transient excursions >= 6 SD lasting >= 1 hour (6 x 10-min intervals)
+            exc = dz.abs() >= 6.0
+            grp = (~exc).cumsum()
+            for g, cnt in exc.groupby(grp).sum().items():
+                if cnt < 6:
+                    continue
+                idx = dz.index[grp == g]
+                s_t, e_t = idx[0], idx[-1]
+                if any(pd.notna(fs) and pd.notna(fe) and s_t <= fe and e_t >= fs for fs, fe in already_flagged):
+                    continue
+
+                max_z = float(dz.loc[idx].abs().max())
+                st_mean = float(df_a.loc[idx, st].mean())
+                peer_vals = [f"{p}: {float(df_a.loc[idx, p].mean()):+.1f}" for p in peers[:3] if not df_a.loc[idx, p].dropna().empty]
+                peer_str = ", ".join(peer_vals)
+                events.append(Event(
+                    station_id=st, channel=ch,
+                    start_utc=s_t.strftime("%Y-%m-%d %H:%M"),
+                    end_utc=e_t.strftime("%Y-%m-%d %H:%M"),
+                    issue=f"single-station {ch} excursion", action="exclude",
+                    note=f"Station anomaly averaged {st_mean:+.1f} (diff z={max_z:.1f}) while peers did not move ({peer_str}); exclude deviant readings.",
+                    check_name="single_station_excursion"
+                ))
+
+            # 2. Large shift in 24h mean of difference series (>= 6 SD)
+            pre_d = diff_a.rolling("24h", min_periods=ROLLING_24H_MIN_PERIODS).mean()
+            post_d = diff_a[::-1].rolling("24h", min_periods=ROLLING_24H_MIN_PERIODS).mean()[::-1]
+            sh_d = post_d - pre_d
+            if not sh_d.dropna().empty:
+                sh_sc = max(_robust_scale(sh_d, min_s=0.1, zero_guard=True), 0.35 * ch_med_scale)
+                sh_z = (sh_d - sh_d.median()) / sh_sc
+                for ts in _decluster_peaks(sh_z[sh_z.abs() >= 6.0], min_gap_hours=24):
+                    s_t, e_t = ts - pd.Timedelta(hours=12), ts + pd.Timedelta(hours=12)
+                    if any(pd.notna(fs) and pd.notna(fe) and s_t <= fe and e_t >= fs for fs, fe in already_flagged):
+                        continue
+                    zval = float(sh_z.loc[ts])
+                    d_shift = float(sh_d.loc[ts])
+                    w_pre = slice(ts - pd.Timedelta(hours=24), ts)
+                    w_post = slice(ts, ts + pd.Timedelta(hours=24))
+                    peer_vals = [
+                        f"{p}: {float(df_a.loc[w_post, p].mean() - df_a.loc[w_pre, p].mean()):+.1f}"
+                        for p in peers[:3]
+                        if not df_a.loc[w_post, p].dropna().empty and not df_a.loc[w_pre, p].dropna().empty
+                    ]
+                    peer_str = ", ".join(peer_vals)
+                    events.append(Event(
+                        station_id=st, channel=ch,
+                        start_utc=s_t.strftime("%Y-%m-%d %H:%M"),
+                        end_utc=e_t.strftime("%Y-%m-%d %H:%M"),
+                        issue=f"single-station {ch} shift", action="exclude",
+                        note=f"24h difference mean shifted by {d_shift:+.1f} (z={zval:+.1f}) while peers did not move ({peer_str}); exclude shifted readings.",
+                        check_name="single_station_shift24"
+                    ))
+
+    return events
+
+
 def check_gps(pack: DataPack) -> List[Event]:
     """Check 6: Validate coordinates against GPS median (> 1 km mismatch) and detect clock offsets via GPS time."""
     events: List[Event] = []
@@ -1207,6 +1304,7 @@ def main() -> None:
     raw_events.extend(check_solar_noon(pack))
 
     raw_events.extend(check_anomalies_with_peer_test(pack, raw_events))
+    raw_events.extend(check_single_station_deviations(pack, raw_events))
 
     events_with_maint = check_maintenance_log(pack, raw_events)
     final_flags = decide_flags(pack, events_with_maint)
