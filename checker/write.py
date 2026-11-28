@@ -33,11 +33,13 @@ def write_flags(flags: List[Event], output_path: str = "flags.csv") -> None:
 
     df = pd.DataFrame(rows, columns=COLUMNS)
 
-    for attempt in range(5):
+    for attempt in range(10):
         try:
-            df.to_csv(output_path, index=False)
+            temp_path = f"{output_path}.tmp.{os.getpid()}"
+            df.to_csv(temp_path, index=False)
+            os.replace(temp_path, output_path)
             break
-        except PermissionError:
+        except (PermissionError, OSError):
             time.sleep(0.5)
-            if attempt == 4:
+            if attempt == 9:
                 df.to_csv(output_path, index=False)

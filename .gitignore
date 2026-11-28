@@ -4,3 +4,6 @@ explore_out/
 .venv/
 __pycache__/
 my_findings.md
+synthetic_test_pack/
+*test_pack*/
+flags_test.csv
