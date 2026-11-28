@@ -923,9 +923,50 @@ def check_anomalies_with_peer_test(pack: DataPack, base_events: List[Event]) -> 
         ev_e = max(x["e_t"] for x in items).strftime("%Y-%m-%d %H:%M")
 
         top_items = sorted(per_st_best.values(), key=lambda x: abs(x["z"]), reverse=True)[:CONFIG["event_note_max_stations"]]
-        st_str = ", ".join(f"{it['st']} ({it['ch']} {it['val']:+.1f}, z={it['z']:+.1f})" for it in top_items)
+        st_str = ", ".join(
+            f"{it['st']} ({it['ch']} {'rose' if it['val'] > 0 else 'fell'} by {abs(it['val']):.1f}, z={it['z']:+.1f})"
+            for it in top_items
+        )
+
+        # Count only stations moving in the same channel and direction within +-6 h around the strongest sub-window consensus
+        sub_tol = pd.Timedelta(hours=CONFIG["peer_window_hours"])
+        best_sub = None
+        for ref in items:
+            same_sts = {
+                x["st"] for x in items
+                if x["ch"] == ref["ch"]
+                and (x["val"] > 0) == (ref["val"] > 0)
+                and abs(x["ts"] - ref["ts"]) <= sub_tol
+            }
+            cand_key = (len(same_sts), abs(ref["z"]))
+            if best_sub is None or cand_key > best_sub[0]:
+                best_sub = (cand_key, ref, same_sts)
+
+        _, sub_ref, same_sts = best_sub
+        sub_win = anom_wide[sub_ref["ch"]].loc[sub_ref["ts"] - sub_tol:sub_ref["ts"] + sub_tol]
+        sub_unmasked = {st for st in sub_win.columns if sub_win[st].notna().any()}
+        n_same_dir = len(same_sts)
+        m_sub_unmasked = max(len(sub_unmasked), n_same_dir)
+        sub_dir_word = "rose" if sub_ref["val"] > 0 else "fell"
+
+        # Detect whether the event spans both a rise and a fall on any channel
+        phase_note = ""
+        rev_cands = []
+        for ch in involved_chs:
+            pos_ts = [x["ts"].value for x in items if x["ch"] == ch and x["val"] > 0]
+            neg_ts = [x["ts"].value for x in items if x["ch"] == ch and x["val"] < 0]
+            if pos_ts and neg_ts:
+                max_z_ch = max(abs(x["z"]) for x in items if x["ch"] == ch)
+                rev_cands.append((len(pos_ts) + len(neg_ts), max_z_ch, float(np.mean(pos_ts)) <= float(np.mean(neg_ts))))
+        if rev_cands:
+            _, _, rise_first = max(rev_cands)
+            phase_note = " (rise, then fall)" if rise_first else " (fall, then rise)"
+
         ch_label = involved_chs[0] if len(involved_chs) == 1 else ", ".join(involved_chs)
-        note = f"Regional weather event across {ch_label} confirmed by {n_involved} of {n_unmasked} unmasked stations (median |z|={med_z:.1f}: {st_str})."
+        note = (
+            f"Regional weather event across {ch_label}{phase_note} confirmed by {n_same_dir} of {m_sub_unmasked} "
+            f"unmasked stations ({sub_ref['ch']} {sub_dir_word} within +-6 h, median |z|={med_z:.1f}: {st_str})."
+        )
 
         ranked_events.append((score, Event(
             station_id=top_st, channel=ev_ch, start_utc=ev_s, end_utc=ev_e,
