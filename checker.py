@@ -861,19 +861,37 @@ def check_anomalies_with_peer_test(pack: DataPack, base_events: List[Event]) -> 
                             check_name=f"anomaly_{det_name}_fault"
                         ))
 
-    # Cluster corroborated weather candidates across stations AND channels within +-12 h into ONE network event
+    # Cluster corroborated weather candidates across stations AND channels within +-12 h into ONE network event,
+    # then merge any events that overlap or lie within 12 h before applying the top-N attention budget
     weather_cands.sort(key=lambda x: x["ts"])
-    clusters: List[dict] = []
+    raw_clusters: List[dict] = []
     for cand in weather_cands:
         placed = False
-        for cl in clusters:
+        for cl in raw_clusters:
             if abs((cand["ts"] - cl["center"]).total_seconds()) <= CONFIG["event_cluster_hours"] * 3600:
                 cl["items"].append(cand)
                 cl["center"] = pd.Timestamp(np.mean([x["ts"].value for x in cl["items"]]))
                 placed = True
                 break
         if not placed:
-            clusters.append({"center": cand["ts"], "items": [cand]})
+            raw_clusters.append({"center": cand["ts"], "items": [cand]})
+
+    for cl in raw_clusters:
+        cl["s_t"] = min(x["s_t"] for x in cl["items"])
+        cl["e_t"] = max(x["e_t"] for x in cl["items"])
+    raw_clusters.sort(key=lambda cl: (cl["s_t"], cl["e_t"]))
+
+    clusters: List[dict] = []
+    merge_gap = pd.Timedelta(hours=CONFIG["merge_keep_gap_hours"])
+    for cl in raw_clusters:
+        if clusters and cl["s_t"] <= clusters[-1]["e_t"] + merge_gap:
+            prev = clusters[-1]
+            prev["items"].extend(cl["items"])
+            prev["s_t"] = min(prev["s_t"], cl["s_t"])
+            prev["e_t"] = max(prev["e_t"], cl["e_t"])
+            prev["center"] = pd.Timestamp(np.mean([x["ts"].value for x in prev["items"]]))
+        else:
+            clusters.append(cl)
 
     ranked_events = []
     for cl in clusters:
@@ -881,7 +899,7 @@ def check_anomalies_with_peer_test(pack: DataPack, base_events: List[Event]) -> 
         involved_chs = sorted(list({x["ch"] for x in items}))
         unmasked_set = set()
         for ch in involved_chs:
-            win = anom_wide[ch].loc[cl["center"] - pd.Timedelta(hours=CONFIG["event_cluster_hours"]):cl["center"] + pd.Timedelta(hours=CONFIG["event_cluster_hours"])]
+            win = anom_wide[ch].loc[cl["s_t"]:cl["e_t"]]
             for st in win.columns:
                 if win[st].notna().any():
                     unmasked_set.add(st)
