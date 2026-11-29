@@ -1,6 +1,6 @@
 Mohak Gujarathi
 mohak.gujarathi@mitwpu.edu.in
-VIDEO-LINK-HERE
+VIDEO-LINK: https://drive.google.com/file/d/1wRcttuyRBgs4_JsiNYqbAeL5TtKtUn1a/view?usp=sharing
 Run: python check.py <pack_folder>
 
 ## Assumptions
