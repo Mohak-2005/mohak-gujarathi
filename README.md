@@ -10,6 +10,7 @@ Run: python check.py <pack_folder>
 3. `correct` is used only when the fix can be worked out from the data itself; otherwise `exclude`.
 4. Every threshold is either derived from the data (robust statistics against the station's own history or its peers) or a physical limit with a one-line reason.
 5. Maintenance notes add context to a flag but never create one without support from the data.
+6. A "keep" row describes one real weather event. station_id is the station with the largest change in that event, and channel is "all" when more than one channel is involved. The note lists the other stations.
 
 ## What each check does
 
@@ -23,8 +24,24 @@ Run: python check.py <pack_folder>
 8. **GPS & Solar noon clock / metadata validation (`check_gps`, `check_solar_noon`)**: Parses NMEA `$GPRMC`/`$GPGGA` sentences for > 1 km position mismatches (`channel=metadata`, `action=correct`) and stable clock shifts (`action=correct`), with longitude solar-noon backup if GPS is absent.
 9. **Maintenance log correlation (`check_maintenance_log`)**: Attaches channel-relevant non-routine volunteer maintenance notes within ±1 day of non-whole-period flags; never creates flags from notes alone.
 
+## How the numbers were worked out
+S05 position: stations.csv has latitude 39.57; the GPS file gives 39.7540. Same longitude.
+39.7540 - 39.57 = 0.1840 degrees. One degree of latitude is about 111 km.
+0.1840 x 111 = about 20.4 km.
+
+S07 wind: average wind after the swap (26 March 16:00 to the end of the data):
+S07 2.27 km/h; S03 7.17 km/h; S05 7.54 km/h. Average of S03 and S05: (7.17 + 7.54) / 2 = 7.36 km/h.
+2.27 / 7.36 = 0.31, so S07 reads 31% of its neighbours. Factor = 1 / 0.31 = about 3.2.
+Other ways of averaging give 3.3 to 3.5, so the report says "about 3.3" and calls it an estimate.
+The factor assumes S07 should read the same as its neighbours. Before the swap it read about 10% higher, so about 3.7 is also possible.
+
 ## What I did not get to
 
 1. Elevation-dependent multiplicative wind scaling across stations in the anomaly peer difference test (high ridge winds exceed valley amplitude in raw km/h).
 2. Circular 2D vector wind direction (`u`/`v`) anomaly decomposition.
 3. Dual-frequency GPS satellite SNR multipath analysis.
+4. S07's wind correction starts at 18:50 on 26 March. The data shows the drop at 15:40, so about 3 hours are not corrected.
+5. S04's temperature seems to read too warm in sunny, calm hours after 15 March. The checker does not flag it.
+6. The two "keep" rows for 3-5 March overlap and are probably one storm.
+7. Some thresholds (for example the rain and step-size limits) are fixed numbers, not derived from the data. They may need adjusting on a different pack.
+8. S07's factor and S02's pressure offset are estimates and need a test on site.
