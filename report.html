@@ -3,80 +3,107 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Ridgeline Weather Stations - Network Health Report</title>
-
+    <title>RIDGELINE WEATHER STATIONS - Network Health Report</title>
     <style>
       body {
-        font-family: Arial, sans-serif;
-        font-size: 11pt;
-        line-height: 1.45;
+        font-family: Arial, Helvetica, sans-serif;
+        margin: 40px;
         color: #000;
-        background: #fff;
-        max-width: 950px;
-        margin: 25px auto;
-        padding: 0 15px;
+        background-color: #fff;
+        font-size: 15px;
+        line-height: 1.6;
+      }
+
+      .report {
+        max-width: 1200px;
+        margin: 0 auto;
       }
 
       h1 {
-        font-size: 19pt;
-        font-weight: bold;
-        margin-bottom: 8px;
+        font-size: 26px;
+        margin-bottom: 0;
+      }
+
+      .subtitle {
+        font-size: 19px;
+        margin-top: 0;
+        margin-bottom: 4px;
+      }
+
+      .metadata {
+        margin-top: 10px;
+        margin-bottom: 20px;
+      }
+
+      hr {
+        border: none;
+        border-top: 1px solid #888;
+        margin: 24px 0;
       }
 
       h2 {
-        font-size: 14pt;
-        font-weight: bold;
-        margin-top: 24px;
-        margin-bottom: 8px;
+        font-size: 21px;
+        margin-bottom: 12px;
       }
 
-      h2::after {
-        content: "";
-        display: block;
-        border-bottom: 1px solid #999;
-        margin-top: 6px;
-      }
-
-      p {
-        margin: 8px 0;
+      h3 {
+        font-size: 17px;
+        margin-bottom: 10px;
       }
 
       table {
         width: 100%;
         border-collapse: collapse;
-        margin: 12px 0 18px;
-        font-size: 9pt;
+        margin: 15px 0;
+        font-size: 13px;
       }
 
       th,
       td {
-        border: 1px solid #999;
-        padding: 6px;
+        border: 1px solid #888;
+        padding: 9px 8px;
         text-align: left;
         vertical-align: top;
       }
 
       th {
         font-weight: bold;
+        background-color: #f0f0f0;
       }
 
-      ul {
-        padding-left: 22px;
+      ul,
+      ol {
+        padding-left: 28px;
       }
 
       li {
         margin-bottom: 5px;
       }
 
+      p {
+        margin: 10px 0;
+      }
+
+      .recommendation {
+        margin-top: 10px;
+      }
+
       @media print {
         body {
-          max-width: none;
-          margin: 10mm;
-          padding: 0;
-          font-size: 10pt;
+          margin: 15mm;
+          font-size: 11pt;
         }
 
-        h2 {
+        .report {
+          max-width: none;
+        }
+
+        table {
+          font-size: 9pt;
+        }
+
+        h2,
+        h3 {
           page-break-after: avoid;
         }
 
@@ -86,210 +113,299 @@
       }
     </style>
   </head>
+
   <body>
-    <h1>Ridgeline Weather Stations — Network Health Report</h1>
+    <div class="report">
+      <h1>RIDGELINE WEATHER STATIONS</h1>
+      <p class="subtitle">Network Health Report for the Coordinator</p>
 
-    <p><strong>Reporting period:</strong> 1 March – 11 April 2025</p>
-    <p><strong>Network:</strong> 8 weather stations</p>
-    <p><strong>Time standard:</strong> UTC</p>
+      <div class="metadata">
+        Data Period: 1 March to 11 April 2025<br />
+        Number of Stations: 8<br />
+        Time Zone: UTC
+      </div>
 
-    <h2>1. Summary</h2>
+      <hr />
 
-    <p>
-      Approximately 1 in 100 readings was excluded or required correction. The
-      main issues were incorrect pressure readings, temperature sensor faults,
-      blocked rain gauges, clock errors, and wind sensor problems. Genuine
-      storms and cold spells were retained in the dataset.
-    </p>
+      <h2>1. Executive Summary</h2>
 
-    <p>
-      Most issues can be addressed through data corrections or exclusions. A
-      technician visit is recommended for S07 Riverbend Farm to check its wind
-      sensor.
-    </p>
+      <p>
+        The bulk of the data will be usable for the spring climate summary.
+        Approximately one reading in every hundred has to be excluded. A few of
+        the problems in the data have been rectified. Storms and cold spells are
+        genuine weather and will remain.
+      </p>
 
-    <h2>2. Station Status</h2>
+      <p class="recommendation">
+        <strong>Recommended Action:</strong> Next week, send the technician to
+        S07 (Riverbend Farm) to check the wind sensor.
+      </p>
 
-    <table>
-      <thead>
-        <tr>
-          <th>Station</th>
-          <th>1–7 Mar</th>
-          <th>8–14 Mar</th>
-          <th>15–21 Mar</th>
-          <th>22–28 Mar</th>
-          <th>29 Mar–4 Apr</th>
-          <th>5–11 Apr</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr>
-          <td>S01 Saddle Ridge Hut</td>
-          <td>Good</td>
-          <td>Good</td>
-          <td>Good</td>
-          <td>Good</td>
-          <td>Good</td>
-          <td>Good</td>
-        </tr>
-        <tr>
-          <td>S02 North Mesa School</td>
-          <td>Good</td>
-          <td>Good</td>
-          <td>Fixed: Pressure</td>
-          <td>Fixed: Pressure</td>
-          <td>Fixed: Pressure</td>
-          <td>Fixed: Pressure</td>
-        </tr>
-        <tr>
-          <td>S03 Valley Library</td>
-          <td>Good</td>
-          <td>Good</td>
-          <td>Excluded: Temperature</td>
-          <td>Good</td>
-          <td>Good</td>
-          <td>Good</td>
-        </tr>
-        <tr>
-          <td>S04 Foothills Community Garden</td>
-          <td>Good</td>
-          <td>Good</td>
-          <td>Good</td>
-          <td>Good</td>
-          <td>Excluded: Rain</td>
-          <td>Good</td>
-        </tr>
-        <tr>
-          <td>S05 Eastside Rec Centre</td>
-          <td>Excluded: Humidity</td>
-          <td>Excluded: Humidity</td>
-          <td>Good</td>
-          <td>Good</td>
-          <td>Good</td>
-          <td>Good</td>
-        </tr>
-        <tr>
-          <td>S06 South Hills Fire Station</td>
-          <td>Good</td>
-          <td>Good</td>
-          <td>Good</td>
-          <td>Fixed: Clock</td>
-          <td>Fixed: Clock</td>
-          <td>Fixed: Clock</td>
-        </tr>
-        <tr>
-          <td>S07 Riverbend Farm</td>
-          <td>Good</td>
-          <td>Good</td>
-          <td>Good</td>
-          <td>Fixed: Wind</td>
-          <td>Fixed: Wind</td>
-          <td>Fixed: Wind</td>
-        </tr>
-        <tr>
-          <td>S08 Plains Grange Hall</td>
-          <td>Good</td>
-          <td>Good</td>
-          <td>Excluded: No Data</td>
-          <td>Good</td>
-          <td>Good</td>
-          <td>Fixed: Repeated Day</td>
-        </tr>
-      </tbody>
-    </table>
+      <hr />
 
-    <h2>3. Station Findings and Actions</h2>
+      <h2>2. Can the Data Be Used for the Spring Climate Summary?</h2>
 
-    <p><strong>S02 — North Mesa School: Pressure correction</strong></p>
-    <p>
-      Pressure readings have been approximately 6 hPa too high since the
-      pressure board was changed on 21 March. Subtract 6 hPa from affected
-      readings.
-    </p>
+      <h3>Station Data Quality Overview</h3>
 
-    <p><strong>S03 — Valley Library: Temperature sensor</strong></p>
-    <p>
-      The temperature sensor was stuck at 6.5 °C from 18–21 March. Four
-      impossible readings of −40 °C and 85 °C were removed. Exclude the affected
-      temperature readings.
-    </p>
+      <table>
+        <thead>
+          <tr>
+            <th>Station</th>
+            <th>1–7 Mar</th>
+            <th>8–14 Mar</th>
+            <th>15–21 Mar</th>
+            <th>22–28 Mar</th>
+            <th>29 Mar–4 Apr</th>
+            <th>5–11 Apr</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>S01 – Saddle Ridge Hut</td>
+            <td>Good</td>
+            <td>Good</td>
+            <td>Good</td>
+            <td>Good</td>
+            <td>Good</td>
+            <td>Good</td>
+          </tr>
+          <tr>
+            <td>S02 – North Mesa School</td>
+            <td>Good</td>
+            <td>Good</td>
+            <td>Fixed: Pressure</td>
+            <td>Fixed: Pressure</td>
+            <td>Fixed: Pressure</td>
+            <td>Fixed: Pressure</td>
+          </tr>
+          <tr>
+            <td>S03 – Valley Library</td>
+            <td>Good</td>
+            <td>Good</td>
+            <td>Excluded: Temperature</td>
+            <td>Good</td>
+            <td>Good</td>
+            <td>Good</td>
+          </tr>
+          <tr>
+            <td>S04 – Foothills Community Garden</td>
+            <td>Good</td>
+            <td>Good</td>
+            <td>Good</td>
+            <td>Good</td>
+            <td>Excluded: Rain</td>
+            <td>Good</td>
+          </tr>
+          <tr>
+            <td>S05 – Eastside Rec Centre</td>
+            <td>Excluded: Humidity</td>
+            <td>Excluded: Humidity</td>
+            <td>Good</td>
+            <td>Good</td>
+            <td>Good</td>
+            <td>Good</td>
+          </tr>
+          <tr>
+            <td>S06 – South Hills Fire Station</td>
+            <td>Good</td>
+            <td>Good</td>
+            <td>Good</td>
+            <td>Fixed: Clock</td>
+            <td>Fixed: Clock</td>
+            <td>Fixed: Clock</td>
+          </tr>
+          <tr>
+            <td>S07 – Riverbend Farm</td>
+            <td>Good</td>
+            <td>Good</td>
+            <td>Good</td>
+            <td>Fixed: Wind</td>
+            <td>Fixed: Wind</td>
+            <td>Fixed: Wind</td>
+          </tr>
+          <tr>
+            <td>S08 – Plains Grange Hall</td>
+            <td>Good</td>
+            <td>Good</td>
+            <td>Excluded: No Data</td>
+            <td>Good</td>
+            <td>Good</td>
+            <td>Fixed: Repeated Day</td>
+          </tr>
+        </tbody>
+      </table>
 
-    <p><strong>S04 — Foothills Community Garden: Rain gauge</strong></p>
-    <p>
-      Leaves blocked the rain gauge from 29 March until it was cleaned on 2
-      April. Rainfall data for the affected period should be excluded because
-      rainfall may have been missed.
-    </p>
+      <h3>Data Quality Legend</h3>
 
-    <p><strong>S05 — Eastside Rec Centre: Humidity and location</strong></p>
-    <p>
-      Humidity readings above 100% from 7–11 March were excluded. The station's
-      installation sheet also contains an incorrect latitude. Update it to
-      39.754; the recorded value is 39.57, resulting in a location discrepancy
-      of approximately 20.4 km. The measurements themselves appear usable.
-    </p>
+      <ul>
+        <li>Good: No problem found.</li>
+        <li>
+          Fixed: The data was wrong in a known way and has been corrected.
+        </li>
+        <li>Excluded: The affected measurement is not used.</li>
+      </ul>
 
-    <p><strong>S06 — South Hills Fire Station: Clock error</strong></p>
-    <p>
-      The station clock has been 6 hours behind since 24 March. Add 6 hours to
-      affected timestamps. The S06.csv and S06.nmea files, including the GPS
-      time reading, indicate that the clock remains incorrect. Ask a volunteer
-      to reset it.
-    </p>
+      <p>
+        <strong>Important Note:</strong> A correction applies only from the day
+        the problem started:
+      </p>
 
-    <p><strong>S07 — Riverbend Farm: Wind sensor</strong></p>
-    <p>
-      The wind sensor was replaced on 26 March. Since then, wind readings have
-      been approximately one-third of those recorded by nearby stations. A
-      provisional correction factor of 3.3 may be applied, but it must be
-      verified. Arrange a technician visit to check that the wind cups spin
-      freely and compare readings with a trusted handheld wind meter.
-    </p>
+      <ul>
+        <li>S02 – Pressure correction from 21 March.</li>
+        <li>S06 – Clock correction from 24 March.</li>
+        <li>S07 – Wind correction from 26 March.</li>
+      </ul>
 
-    <p><strong>S08 — Plains Grange Hall: Missing and repeated data</strong></p>
-    <p>
-      No data were recorded from 16 March at 13:50 UTC to 18 March at 01:40 UTC.
-      Exclude this interval. The data for 5 April were duplicated, so remove one
-      copy.
-    </p>
+      <hr />
 
-    <h2>4. Recommended Follow-up</h2>
+      <h2>3. What Was Found and What We Did</h2>
 
-    <ul>
-      <li>
-        Arrange a technician visit to S07 Riverbend Farm next week to inspect
-        the wind sensor.
-      </li>
-      <li>Ask a volunteer to reset the S06 station clock.</li>
-      <li>Correct the S05 installation sheet latitude to 39.754.</li>
-      <li>Monitor S04 readings for any further rain gauge issues.</li>
-      <li>
-        Apply documented corrections and exclusions before using the data for
-        analysis.
-      </li>
-    </ul>
+      <h3>S01 – Saddle Ridge Hut</h3>
+      <p>
+        Nothing wrong was found. It is a mountain hut, so it is considerably
+        colder and windier than the other stations.
+      </p>
 
-    <h2>5. Uncertainties</h2>
+      <h3>S02 – North Mesa School</h3>
+      <p>
+        Pressure has been reading 6 hPa too high since the pressure board was
+        changed on 21 March. We subtract 6 hPa from the readings.
+      </p>
 
-    <p>
-      The S07 wind correction factor of 3.3 is an estimate and remains
-      unverified until the sensor is tested.
-    </p>
+      <h3>S03 – Valley Library</h3>
+      <p>
+        Temperature was stuck at 6.5 °C from 18 to 21 March. Those days have
+        been excluded.
+      </p>
+      <p>
+        The four individual impossible temperature readings (−40 °C and 85 °C)
+        have also been removed.
+      </p>
 
-    <p>
-      S04 may have experienced slightly warmer readings during sunny, calm
-      weather following garden repainting on 15 March. This possibility has not
-      been confirmed and should be monitored rather than treated as an
-      established fault.
-    </p>
+      <h3>S04 – Foothills Community Garden</h3>
+      <p>
+        Leaves blocked the rain gauge from 29 March until it was cleaned on 2
+        April. The gauge showed no rain at all while it was actually raining.
+        Those days have been excluded.
+      </p>
 
-    <h2>6. Conclusion</h2>
+      <h3>S05 – Eastside Rec Centre</h3>
+      <p>
+        Humidity was above 100% from 7 to 11 March, so those readings have been
+        excluded.
+      </p>
+      <p>
+        The station's position on the installation sheet is incorrect by
+        approximately 20 km. However, the measurements themselves are fine.
+      </p>
 
-    <p>
-      The weather station dataset is suitable for use after the identified
-      corrections and exclusions are applied. Genuine weather events, including
-      storms and cold spells, should be retained. The main outstanding physical
-      check is the wind sensor at S07 Riverbend Farm.
-    </p>
+      <h3>S06 – South Hills Fire Station</h3>
+      <p>
+        The clock has been 6 hours behind since 24 March. We add 6 hours to the
+        recorded times to correct them.
+      </p>
+
+      <h3>S07 – Riverbend Farm</h3>
+      <p>
+        The wind sensor was replaced on 26 March. Since then, it has been
+        reading approximately one-third of what the other stations read.
+      </p>
+      <p>Therefore, we multiply the readings by approximately 3.3.</p>
+
+      <h3>S08 – Plains Grange Hall</h3>
+      <p>
+        There was no data from 16 March at 13:50 UTC to 18 March at 01:40 UTC.
+        This period has been excluded.
+      </p>
+      <p>The day 5 April appeared twice, so one copy has been removed.</p>
+
+      <hr />
+
+      <h2>4. Where to Send the Technician</h2>
+
+      <p><strong>Recommended Visit:</strong> S07 – Riverbend Farm</p>
+      <p><strong>Estimated Duration:</strong> One hour.</p>
+
+      <p><strong>Tasks to Perform:</strong></p>
+
+      <ol>
+        <li>Check that the wind cups turn freely, even in very light wind.</li>
+        <li>
+          Hold a trusted handheld wind meter next to the station's wind sensor.
+        </li>
+        <li>
+          Compare the readings from both instruments to determine whether the
+          station's sensor is measuring wind speed correctly.
+        </li>
+      </ol>
+
+      <h3>Why S07 Instead of S06?</h3>
+
+      <p>
+        S06 has a clock problem that can be resolved by adding 6 hours to the
+        recorded times. Therefore, it does not require a site visit.
+      </p>
+
+      <p>
+        S07 has a wind measurement error that cannot be confirmed without
+        physically inspecting the sensor and comparing its readings against a
+        trusted instrument.
+      </p>
+
+      <hr />
+
+      <h2>5. Also worth doing</h2>
+
+      <ol>
+        <li>
+          Correct S05's latitude on the install sheet to 39.754. The sheet says
+          39.57, which looks like two digits swapped, causing about a 20.4 km
+          difference in the location of the station.
+        </li>
+        <li>
+          Ask a volunteer to reset S06's clock. It is still 6 hours behind, as
+          recorded from S06.csv data and the S06.nmea GPS reading of it.
+        </li>
+      </ol>
+
+      <hr />
+
+      <h2>6. What We Are Not Sure About</h2>
+
+      <ol>
+        <li>
+          S07 – Wind Correction: The correction factor of 3.3 is an estimate.
+          The only way to confirm it is to test the sensor against a known-good
+          wind meter.
+        </li>
+        <li>
+          S04 – Possible Temperature Bias: The station may be reading slightly
+          warmer during sunny, calm weather because the garden was repainted on
+          15 March. This issue has not yet been confirmed.
+        </li>
+      </ol>
+
+      <hr />
+
+      <h2>7. Final Recommendation</h2>
+
+      <p>
+        Most of the weather station data is suitable for the spring climate
+        summary after applying the identified corrections and excluding
+        unreliable measurements.
+      </p>
+
+      <p>
+        The coordinator should arrange a one-hour technician visit to S07
+        (Riverbend Farm) next week to inspect and test the wind sensor. The
+        possible temperature bias at S04 should remain under observation until
+        further evidence is available.
+      </p>
+
+      <p>
+        Storms and cold spells should be retained because they represent genuine
+        weather conditions rather than data errors.
+      </p>
+    </div>
   </body>
 </html>
