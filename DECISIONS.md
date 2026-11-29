@@ -12,6 +12,8 @@ My least certain call is to correct the S07 wind speed by multiplying the readin
 - Against: the ratio isn't the same at every wind speed so one factor won't apply in all cases. 
 A side-by-side test of the new sensor against a trusted wind meter in the same wind can be used to compare and verify it.
 
+3.26 is the ratio the checker measured, averaging it another way came around 3.3-3.5.
+
 ## 3. Where the AI was wrong
 - The AI checker tagged the temperature drops at four sites (S01, S02, S04, S06) on the 19th March as a "cold front passage". When I looked at the code it had written the window in by hand: wide_temp.loc["2025-03-19 06:00":"2025-03-19 18:00"]. So it was only ever going to find a front on that one day and only in temperature. I asked it to rework the logic so that it will work on all channels and all dates.
 - The AI had S07's change in at 18:50 on 26 March. I went and looked at S07.csv and the wind goes from 2.3 at 15:30 to 0.3 at 15:40 and stays at 0.3, S03 and S05 are still around 2-3. So the AI was about 3 hours late. 
